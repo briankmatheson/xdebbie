@@ -49,7 +49,11 @@ node accepts the new one ([Rotate the token](../compute/security.md#rotate-the-t
 ## Settings
 
 This box's runtime switches, applied in place (no restart) and kept in
-`settings.json` beside `state_file`, which overrides `xdebbied.toml`.
+`settings.json` beside `state_file`. Which wins at start is
+`api_overrides_configfile` in `xdebbied.toml`: `true` (the default) lets
+`settings.json` override the file, `false` lets the file win, so a `PUT`
+lasts only until the next start. When the two disagree, the start logs a
+warning naming both and the winner.
 
 ```text
 GET /v1/settings   -> {"mesh_routed": false, "discovery": false}

@@ -190,6 +190,9 @@ seed_command = ["cloud-localds", "--network-config={{net}}", "--vendor-data={{ve
 # with the cluster token; discovery_accept_unsigned = true hears daemons that
 # predate signing (only while upgrading).
 enable_discovery = false  # PUT /v1/settings switches it at runtime
+# What PUT /v1/settings saved (settings.json) overrides this file at start;
+# false lets this file win (a PUT then lasts until the next start).
+# api_overrides_configfile = true
 # settings_token_file = "/etc/xdebbie/settings-token"   # a token for /v1/settings only
 # schedule_token_file = "/etc/xdebbie/schedule-token"   # a token for the POST /v1/schedule dry run only
 multicast_addr = "239.0.0.42:23442"

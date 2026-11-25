@@ -6,10 +6,13 @@
 //! | `mesh_routed` | routed mesh peers (xdj) may reach this box's VMs (`[network] mesh_routed`) | off |
 //! | `discovery` | take part in LAN discovery and election (`enable_discovery`) | off |
 //!
-//! What was last set is kept in `settings.json` beside `state_file` and
-//! overrides `xdebbied.toml` wherever the config is loaded
-//! ([`apply_saved`]), so bootstrap's firewall pass and the next start agree
-//! with it.
+//! What was last set is kept in `settings.json` beside `state_file` and,
+//! with `api_overrides_configfile = true` (the default), overrides `xdebbied.toml`
+//! wherever the config is loaded ([`apply_saved`]), so bootstrap's firewall
+//! pass and the next start agree with it. With `api_overrides_configfile = false`
+//! the file wins at start. When the two disagree the start says so, naming
+//! the winner (2026-11-25: timesink ran with discovery off for days while
+//! its file said `enable_discovery = true`, overridden by an old PUT).
 //!
 //! A change is applied in place, never by re-running the firewall: that
 //! flushes the `xdebbie_host` table, and with it rules other tools insert
@@ -28,7 +31,7 @@ use std::{path::PathBuf, process::Command, sync::Arc};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 use tokio::sync::Mutex;
-use tracing::info;
+use tracing::{info, warn};
 
 use crate::{
     bootstrap::firewall::{self, FirewallSpec, NFT_TABLE},
@@ -61,13 +64,51 @@ fn read_saved(cfg: &Config) -> Option<Settings> {
     serde_json::from_str(&std::fs::read_to_string(path_for(cfg)).ok()?).ok()
 }
 
-/// Lay what was last set over the config file.
+/// Lay what was last set over the config file, as `api_overrides_configfile`
+/// says (docs/reference/api.md, "Settings").
 pub fn apply_saved(cfg: &mut Config) {
-    if let Some(s) = read_saved(cfg) {
-        cfg.enable_discovery = s.discovery;
-        if let Some(n) = cfg.network.as_mut() {
-            n.mesh_routed = s.mesh_routed;
-        }
+    let Some(saved) = read_saved(cfg) else {
+        return;
+    };
+    let file = current(cfg);
+    if let Some(msg) = disagreement(file, saved, cfg.api_overrides_configfile) {
+        warn!("{msg}");
+    }
+    overlay(cfg, resolve(file, saved, cfg.api_overrides_configfile));
+}
+
+/// Which settings hold at start: the saved ones when they override the
+/// file, else the file's.
+pub fn resolve(file: Settings, saved: Settings, saved_overrides: bool) -> Settings {
+    if saved_overrides { saved } else { file }
+}
+
+/// The start-up warning when the file and `settings.json` differ, or None.
+pub fn disagreement(file: Settings, saved: Settings, saved_overrides: bool) -> Option<String> {
+    if file == saved {
+        return None;
+    }
+    let (winner, flip) = if saved_overrides {
+        (
+            "settings.json",
+            "api_overrides_configfile = false lets xdebbied.toml win",
+        )
+    } else {
+        (
+            "xdebbied.toml",
+            "api_overrides_configfile = true lets settings.json win",
+        )
+    };
+    Some(format!(
+        "settings: xdebbied.toml says {file:?}, settings.json says {saved:?}; \
+         {winner} wins ({flip})"
+    ))
+}
+
+fn overlay(cfg: &mut Config, s: Settings) {
+    cfg.enable_discovery = s.discovery;
+    if let Some(n) = cfg.network.as_mut() {
+        n.mesh_routed = s.mesh_routed;
     }
 }
 
@@ -283,6 +324,53 @@ pub fn tagged_handles(listing: &str) -> Vec<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const ON: Settings = Settings {
+        mesh_routed: false,
+        discovery: true,
+    };
+    const OFF: Settings = Settings {
+        mesh_routed: false,
+        discovery: false,
+    };
+
+    /// The default keeps 0.22's behaviour: what a PUT saved wins at start.
+    #[test]
+    fn saved_settings_win_by_default() {
+        assert_eq!(resolve(ON, OFF, true), OFF);
+    }
+
+    /// api_overrides_configfile = false: the file wins (timesink, 2026-11-25:
+    /// enable_discovery = true in the file, an old PUT saved it off).
+    #[test]
+    fn the_file_wins_when_settings_do_not_override() {
+        assert_eq!(resolve(ON, OFF, false), ON);
+    }
+
+    #[test]
+    fn a_disagreement_names_the_winner_and_the_key_that_flips_it() {
+        let m = disagreement(ON, OFF, true).unwrap();
+        assert!(
+            m.contains("settings.json wins") && m.contains("api_overrides_configfile = false"),
+            "{m}"
+        );
+        let m = disagreement(ON, OFF, false).unwrap();
+        assert!(
+            m.contains("xdebbied.toml wins") && m.contains("api_overrides_configfile = true"),
+            "{m}"
+        );
+        assert_eq!(disagreement(ON, ON, true), None);
+    }
+
+    #[test]
+    fn api_overrides_configfile_defaults_to_true_and_reads_from_the_file() {
+        let base = "state_file = '/tmp/x'\n";
+        let c: Config = toml::from_str(base).unwrap();
+        assert!(c.api_overrides_configfile);
+        let c: Config =
+            toml::from_str(&format!("{base}api_overrides_configfile = false\n")).unwrap();
+        assert!(!c.api_overrides_configfile);
+    }
     use crate::bootstrap::firewall::Egress;
 
     fn full() -> FirewallSpec {

@@ -91,6 +91,12 @@ pub struct Config {
     /// false). `PUT /v1/settings` turns it on and off while running.
     #[serde(default = "d_discovery")]
     pub enable_discovery: bool,
+    /// Whether what `PUT /v1/settings` saved (`settings.json`) overrides
+    /// this file at start (default: true). false: this file wins at start,
+    /// and a `PUT` lasts until the next start. Either way a disagreement is
+    /// logged. docs/reference/api.md, "Settings".
+    #[serde(default = "d_api_overrides_configfile")]
+    pub api_overrides_configfile: bool,
     /// Multicast address for discovery
     #[serde(default = "d_multicast")]
     pub multicast_addr: String,
@@ -131,6 +137,10 @@ fn d_qemu_img() -> String {
 fn d_nvme_sys() -> String {
     "/sys/class/nvme".into()
 }
+fn d_api_overrides_configfile() -> bool {
+    true
+}
+
 fn d_discovery() -> bool {
     false
 }

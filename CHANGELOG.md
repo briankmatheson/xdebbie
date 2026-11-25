@@ -89,6 +89,14 @@ live grow, a fresh box joining), at the user's call; `alpha` points here.
   "Start over on a box" section.
 
 ### Added
+- `api_overrides_configfile` in `xdebbied.toml` (default `true`): whether what
+  `PUT /v1/settings` saved (`settings.json`) overrides the file at start.
+  `false` lets the file win; a `PUT` then lasts until the next start. A
+  start where the two disagree logs a warning naming both and the winner
+  (timesink ran with discovery off for days while its file said
+  `enable_discovery = true`).
+
+### Added
 - `POST /v1/volumes/{id}/grow` and `xdctl volume grow ID --gib N`: grow a volume on its
   ABE (abe >= 0.7.2), never shrinking it. An attached VM's host passes the new
   size to the guest (`virsh blockresize`, after an NVMe rescan if needed) in
