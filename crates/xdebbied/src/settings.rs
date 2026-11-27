@@ -70,10 +70,8 @@ pub fn apply_saved(cfg: &mut Config) {
     let Some(saved) = read_saved(cfg) else {
         return;
     };
+    // what differs was logged when the config was read (crate::sources)
     let file = current(cfg);
-    if let Some(msg) = disagreement(file, saved, cfg.api_overrides_configfile) {
-        warn!("{msg}");
-    }
     overlay(cfg, resolve(file, saved, cfg.api_overrides_configfile));
 }
 
@@ -81,28 +79,6 @@ pub fn apply_saved(cfg: &mut Config) {
 /// file, else the file's.
 pub fn resolve(file: Settings, saved: Settings, saved_overrides: bool) -> Settings {
     if saved_overrides { saved } else { file }
-}
-
-/// The start-up warning when the file and `settings.json` differ, or None.
-pub fn disagreement(file: Settings, saved: Settings, saved_overrides: bool) -> Option<String> {
-    if file == saved {
-        return None;
-    }
-    let (winner, flip) = if saved_overrides {
-        (
-            "settings.json",
-            "api_overrides_configfile = false lets xdebbied.toml win",
-        )
-    } else {
-        (
-            "xdebbied.toml",
-            "api_overrides_configfile = true lets settings.json win",
-        )
-    };
-    Some(format!(
-        "settings: xdebbied.toml says {file:?}, settings.json says {saved:?}; \
-         {winner} wins ({flip})"
-    ))
 }
 
 fn overlay(cfg: &mut Config, s: Settings) {
@@ -151,6 +127,9 @@ pub struct SettingsCtl {
     now: Mutex<Settings>,
     /// Touch the host (ufw, nft). Off in tests.
     host: bool,
+    /// `api_overrides_configfile`: false, and a `PUT` lasts until the next
+    /// start (crate::sources::put_note).
+    api_overrides: bool,
 }
 
 impl SettingsCtl {
@@ -166,6 +145,7 @@ impl SettingsCtl {
             engine,
             now: Mutex::new(current(cfg)),
             host: true,
+            api_overrides: cfg.api_overrides_configfile,
         }
     }
 
@@ -178,6 +158,7 @@ impl SettingsCtl {
             engine: None,
             now: Mutex::new(now),
             host: false,
+            api_overrides: true,
         }
     }
 
@@ -246,6 +227,11 @@ impl SettingsCtl {
         let body = serde_json::to_string_pretty(&next)? + "\n";
         crate::token::write_group_readable(&self.path, &body)
             .with_context(|| format!("saving {}", self.path.display()))?;
+        if let Some(note) =
+            crate::sources::put_note(crate::sources::Saved::Settings, self.api_overrides)
+        {
+            warn!("{note}");
+        }
         *now = next;
         Ok(next)
     }
@@ -345,21 +331,6 @@ mod tests {
     #[test]
     fn the_file_wins_when_settings_do_not_override() {
         assert_eq!(resolve(ON, OFF, false), ON);
-    }
-
-    #[test]
-    fn a_disagreement_names_the_winner_and_the_key_that_flips_it() {
-        let m = disagreement(ON, OFF, true).unwrap();
-        assert!(
-            m.contains("settings.json wins") && m.contains("api_overrides_configfile = false"),
-            "{m}"
-        );
-        let m = disagreement(ON, OFF, false).unwrap();
-        assert!(
-            m.contains("xdebbied.toml wins") && m.contains("api_overrides_configfile = true"),
-            "{m}"
-        );
-        assert_eq!(disagreement(ON, ON, true), None);
     }
 
     #[test]

@@ -101,6 +101,10 @@ enum Cmd {
     /// Overlay addressing and the built-in DHCP responder.
     #[command(subcommand)]
     Net(NetCmd),
+    /// Where this box's settings come from: xdebbied.toml, or a file the API
+    /// saved (settings.json, mesh.json, client-config.json). Per-box state.
+    #[command(subcommand)]
+    Config(ConfigCmd),
     /// Standalone ABE volumes, hot-plugged into VMs as virtio disks.
     #[command(subcommand)]
     Volume(VolumeCmd),
@@ -244,6 +248,14 @@ enum NetCmd {
     Ls,
     /// MACs heard on the bridge and what they were told.
     Seen,
+}
+
+#[derive(Subcommand)]
+enum ConfigCmd {
+    /// The three files the API saves, whether each beats xdebbied.toml
+    /// (api_overrides_configfile), and every value they disagree on, as
+    /// this box found them when it started.
+    Sources,
 }
 
 #[derive(Subcommand)]
@@ -1084,6 +1096,134 @@ fn print_wg_peers(w: &Value) {
     }
 }
 
+/// `xdctl config sources`: the setting, a table of the three files, then
+/// every value that differs from xdebbied.toml, as GET /v1/config/sources
+/// has them (what the box found when it started).
+fn sources_text(v: &Value) -> String {
+    let overrides = v["api_overrides_configfile"].as_bool().unwrap_or(true);
+    let mut s = if overrides {
+        String::from(
+            "api_overrides_configfile = true: what the API saved beats xdebbied.toml at start\n\n",
+        )
+    } else {
+        String::from(
+            "api_overrides_configfile = false: xdebbied.toml wins at start; what the API saves lasts until the next start\n\n",
+        )
+    };
+    s.push_str(&format!(
+        "{:<19} {:<10} {:<40} {}\n",
+        "FILE", "IN EFFECT", "STANDS IN FOR (xdebbied.toml)", "WRITTEN BY"
+    ));
+    let files = v["files"].as_array().cloned().unwrap_or_default();
+    for f in &files {
+        let state = if !f["present"].as_bool().unwrap_or(false) {
+            "no file"
+        } else if f["in_effect"].as_bool().unwrap_or(false) {
+            "yes"
+        } else {
+            "no"
+        };
+        s.push_str(&format!(
+            "{:<19} {:<10} {:<40} {}\n",
+            file_name(f),
+            state,
+            f["section"].as_str().unwrap_or("-"),
+            f["api"].as_str().unwrap_or("-"),
+        ));
+    }
+    let lines: Vec<String> = files
+        .iter()
+        .flat_map(|f| differ_lines(f, overrides))
+        .collect();
+    if !lines.is_empty() {
+        s.push_str("\ndiffers from xdebbied.toml:\n");
+        for l in lines {
+            s.push_str(&format!("  {l}\n"));
+        }
+    }
+    s
+}
+
+fn file_name(f: &Value) -> &str {
+    f["path"]
+        .as_str()
+        .and_then(|p| p.rsplit('/').next())
+        .unwrap_or("-")
+}
+
+/// One file's disagreements, worded as the daemon's start log words them.
+fn differ_lines(f: &Value, overrides: bool) -> Vec<String> {
+    let prefix = f["which"].as_str().unwrap_or("-");
+    if let Some(p) = f["problem"].as_str() {
+        return vec![format!(
+            "{prefix}: {} is present but not used: {p}",
+            file_name(f)
+        )];
+    }
+    f["differs"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|d| {
+            let (t, a) = (
+                d["toml"].as_str().unwrap_or("-"),
+                d["saved"].as_str().unwrap_or("-"),
+            );
+            format!(
+                "{prefix}.{}: xdebbied.toml says {t}, {} (API) says {a}; using {}",
+                d["key"].as_str().unwrap_or("-"),
+                file_name(f),
+                if overrides { a } else { t },
+            )
+        })
+        .collect()
+}
+
+/// Under `mesh ls` and `mesh client-config`: where it came from, and what
+/// xdebbied.toml says where they differ. Nothing from a daemon too old to
+/// answer GET /v1/config/sources.
+fn print_source_note(api: &Api, which: &str) {
+    if let Ok(v) = api.call(Method::GET, "/config/sources", None)
+        && let Some(note) = source_note(&v, which)
+    {
+        println!();
+        print!("{note}");
+    }
+}
+
+fn source_note(v: &Value, which: &str) -> Option<String> {
+    let overrides = v["api_overrides_configfile"].as_bool().unwrap_or(true);
+    let f = v["files"]
+        .as_array()?
+        .iter()
+        .find(|f| f["which"] == which)?;
+    let section = f["section"].as_str().unwrap_or("-");
+    let head = if f["in_effect"].as_bool().unwrap_or(false) {
+        format!(
+            "source at start: {} (saved by {}), not xdebbied.toml's {section} (api_overrides_configfile = true)\n",
+            file_name(f),
+            f["api"].as_str().unwrap_or("the API"),
+        )
+    } else if f["present"].as_bool().unwrap_or(false) {
+        format!(
+            "source at start: xdebbied.toml's {section}; {} is there but not used{}\n",
+            file_name(f),
+            if overrides {
+                ""
+            } else {
+                " (api_overrides_configfile = false)"
+            },
+        )
+    } else {
+        format!("source at start: xdebbied.toml's {section}\n")
+    };
+    let mut s = head;
+    for l in differ_lines(f, overrides) {
+        s.push_str(&format!("  {l}\n"));
+    }
+    Some(s)
+}
+
 fn print_mesh(doc: &Value) {
     let st = &doc["status"];
     let spec = &doc["spec"];
@@ -1306,7 +1446,10 @@ fn main() -> Result<()> {
     }
     // `/v1/mesh` and the box's own certificate chain are per-box state;
     // everything else is cluster state the leader owns.
-    let asked = if matches!(cli.cmd, Cmd::Mesh(_) | Cmd::Ca { chain: true }) {
+    let asked = if matches!(
+        cli.cmd,
+        Cmd::Mesh(_) | Cmd::Config(_) | Cmd::Ca { chain: true }
+    ) {
         api.find_box(&cli.url)?
     } else {
         api.find_leader(&cli.url)?
@@ -1316,6 +1459,13 @@ fn main() -> Result<()> {
         Ok(())
     };
     match cli.cmd {
+        Cmd::Config(ConfigCmd::Sources) => {
+            let v = api.call(Method::GET, "/config/sources", None)?;
+            if cli.json {
+                return out(v);
+            }
+            print!("{}", sources_text(&v));
+        }
         Cmd::Net(n) => {
             let v = api.call(Method::GET, "/network", None)?;
             if cli.json {
@@ -1333,6 +1483,7 @@ fn main() -> Result<()> {
                     return out(v);
                 }
                 print_mesh(&v);
+                print_source_note(&api, "mesh");
             }
             MeshCmd::Describe => return out(api.call(Method::GET, "/mesh", None)?),
             MeshCmd::Apply { file } => {
@@ -1520,6 +1671,7 @@ fn main() -> Result<()> {
                     return out(v);
                 }
                 print_client_config(&v);
+                print_source_note(&api, "clients");
             }
             MeshCmd::Wg => {
                 let v = api.call(Method::GET, "/mesh", None)?;
@@ -2048,6 +2200,62 @@ fn main() -> Result<()> {
         Cmd::Completion { .. } => unreachable!("handled before contacting xdebbied"),
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod sources_tests {
+    use super::*;
+    use serde_json::json;
+
+    fn doc(overrides: bool) -> Value {
+        json!({
+            "api_overrides_configfile": overrides,
+            "files": [
+                {"which": "settings", "path": "/var/lib/xdebbie/settings.json", "present": true, "in_effect": overrides,
+                 "section": "enable_discovery, [network] mesh_routed", "api": "PUT /v1/settings", "differs": []},
+                {"which": "mesh", "path": "/var/lib/xdebbie/mesh.json", "present": true, "in_effect": overrides,
+                 "section": "[mesh]", "api": "PUT /v1/mesh",
+                 "differs": [{"key": "fdb", "toml": "\"derived\"", "saved": "\"learn\""}]},
+                {"which": "clients", "path": "/var/lib/xdebbie/client-config.json", "present": false, "in_effect": false,
+                 "section": "[clients]", "api": "PUT /v1/client-config", "differs": []}
+            ]
+        })
+    }
+
+    #[test]
+    fn config_sources_table_and_differences() {
+        let t = sources_text(&doc(true));
+        println!("{t}");
+        assert!(t.starts_with(
+            "api_overrides_configfile = true: what the API saved beats xdebbied.toml at start"
+        ));
+        assert!(t.contains("mesh.json           yes        [mesh]"), "{t}");
+        assert!(
+            t.contains("client-config.json  no file    [clients]"),
+            "{t}"
+        );
+        assert!(t.contains("  mesh.fdb: xdebbied.toml says \"derived\", mesh.json (API) says \"learn\"; using \"learn\"\n"), "{t}");
+        let t = sources_text(&doc(false));
+        assert!(t.contains("mesh.json           no         [mesh]"), "{t}");
+        assert!(t.contains("using \"derived\""), "{t}");
+    }
+
+    #[test]
+    fn mesh_ls_says_where_the_mesh_came_from() {
+        let n = source_note(&doc(true), "mesh").unwrap();
+        println!("{n}");
+        assert_eq!(
+            n,
+            "source at start: mesh.json (saved by PUT /v1/mesh), not xdebbied.toml's [mesh] (api_overrides_configfile = true)\n  \
+             mesh.fdb: xdebbied.toml says \"derived\", mesh.json (API) says \"learn\"; using \"learn\"\n"
+        );
+        let n = source_note(&doc(false), "mesh").unwrap();
+        assert!(n.starts_with("source at start: xdebbied.toml's [mesh]; mesh.json is there but not used (api_overrides_configfile = false)"), "{n}");
+        assert_eq!(
+            source_note(&doc(true), "clients").unwrap(),
+            "source at start: xdebbied.toml's [clients]\n"
+        );
+    }
 }
 
 #[cfg(test)]

@@ -196,6 +196,7 @@ pub fn router(app: App) -> Router {
         .route("/network", get(network))
         .route("/version", get(version_info))
         .route("/settings", get(get_settings).put(put_settings))
+        .route("/config/sources", get(config_sources))
         .with_state(app.clone())
         .merge(mesh::router(mesh::MeshApi {
             mesh: app.mesh.clone(),
@@ -387,6 +388,12 @@ async fn put_settings(
         .await
         .map(Json)
         .map_err(|e| ApiErr(StatusCode::CONFLICT, format!("{e:#}")))
+}
+
+/// Where this box's settings came from at start: `xdebbied.toml`, or a file
+/// the API saved (crate::sources). This box; never forwarded.
+async fn config_sources(State(a): State<App>) -> Json<crate::sources::Sources> {
+    Json(a.cfg.sources.clone())
 }
 
 // ---------- tokens ----------

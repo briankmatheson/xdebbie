@@ -32,6 +32,7 @@
   - [xdebbied commands](reference/xdebbied.md)
   - [REST API](reference/api.md)
   - [The mesh spec and status](reference/mesh-spec.md)
+  - [Where settings come from](reference/settings-sources.md)
   - [Files, ports and interfaces](reference/files-and-ports.md)
   - [Limits and max values](reference/limits.md)
   - [Troubleshooting](reference/troubleshooting.md)
