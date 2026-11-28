@@ -15,12 +15,11 @@
 //! that attaches a volume need not be the host whose ABE owns it, which is
 //! what makes these disks migratable.
 //!
-//! Not yet here: exclusive claims (abe#22, for xdebbie#64). abe will admit
-//! one holder per volume, with an epoch, and cut the old holder's
-//! connections when a new one is admitted. Until xdebbied asks for that
-//! claim (a follow-up; see the TODOs in libvirt.rs `refresh_endpoints`,
-//! `prepare_disks` and `attach_volume`), nothing on the abe side stops a
-//! second copy of a VM from connecting to the same volume.
+//! Exclusive claims (abe >= 0.10, feature `claim`): before this box
+//! connects to a volume it takes the volume's claim (`GET /claim/<id>`,
+//! then `POST /claim/<id>` with the epoch it saw). A claim held by another
+//! box is never taken without a retry people approved (crate::fenced), so
+//! a second copy of a VM cannot cut the first one off its disk.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;
@@ -114,6 +113,44 @@ pub struct Export {
     /// `?name=`/`?base=` matched a volume that already existed (abe >= 0.4.0).
     #[serde(default)]
     pub existing: bool,
+}
+
+/// A volume's claim as abe shows it (`GET /claim/<id>`, abe >= 0.10).
+#[derive(Debug, Clone, Default, Deserialize, serde::Serialize, PartialEq)]
+pub struct Claim {
+    #[serde(default)]
+    pub epoch: u64,
+    #[serde(default)]
+    pub holder: Option<String>,
+    #[serde(default)]
+    pub vm: Option<String>,
+    #[serde(default)]
+    pub since: Option<String>,
+    /// The address the fence admits.
+    #[serde(default)]
+    pub client: Option<String>,
+    #[serde(default)]
+    pub hostnqn: Option<String>,
+}
+
+/// Body of `POST /claim/<id>`.
+#[derive(Debug, Clone, serde::Serialize, PartialEq)]
+pub struct ClaimReq {
+    pub holder: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub vm: Option<String>,
+    pub expect_epoch: u64,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub hostnqn: Option<String>,
+}
+
+/// What a `POST /claim/<id>` came to.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ClaimOutcome {
+    /// 200: ours, at the new epoch; the export tells where to connect.
+    Won(Export, Claim),
+    /// 409: someone else's epoch. The claim as it stands.
+    Lost(Claim),
 }
 
 fn lenient_perf<'de, D>(d: D) -> Result<Option<xdebbie_core::VolumePerf>, D::Error>
@@ -372,6 +409,53 @@ impl Client {
         Ok(e)
     }
 
+    /// The claim on `id` as it stands (abe >= 0.10).
+    pub async fn claim_get(&self, base: &str, id: &str) -> Result<Claim> {
+        self.get_json(base, &format!("/claim/{id}"), "claim").await
+    }
+
+    /// Take the claim on `id` (abe >= 0.10): a compare-and-set on
+    /// `req.expect_epoch`. 409 is an answer ([`ClaimOutcome::Lost`]), not
+    /// an error; 503 (the old holder's connections did not go in time)
+    /// and everything else is an [`AbeHttpError`].
+    pub async fn claim(&self, base: &str, id: &str, req: &ClaimReq) -> Result<ClaimOutcome> {
+        let url = Self::url(base, &format!("/claim/{id}"));
+        let r = self
+            .http
+            .post(&url)
+            .json(req)
+            .send()
+            .await
+            .map_err(Self::send_error)
+            .with_context(|| format!("POST {url}"))?;
+        let st = r.status();
+        let body = r.text().await.unwrap_or_default();
+        if st == reqwest::StatusCode::CONFLICT {
+            // A sealed base is a 409 too, with no claim in it.
+            return match serde_json::from_str::<Claim>(&body) {
+                Ok(c) if body.contains("\"epoch\"") => Ok(ClaimOutcome::Lost(c)),
+                _ => Err(AbeHttpError {
+                    status: st.as_u16(),
+                    body,
+                })
+                .with_context(|| format!("abe {base}: claim {id}")),
+            };
+        }
+        if !st.is_success() {
+            return Err(AbeHttpError {
+                status: st.as_u16(),
+                body,
+            })
+            .with_context(|| format!("abe {base}: claim {id}"));
+        }
+        let e: Export = serde_json::from_str(&body)
+            .with_context(|| format!("abe {base}: claim reply: {body}"))?;
+        let c: Claim = serde_json::from_str(&body)
+            .with_context(|| format!("abe {base}: claim reply: {body}"))?;
+        Self::check_traddr(base, &e)?;
+        Ok(ClaimOutcome::Won(e, c))
+    }
+
     /// The base volume for `image` (made raw, no fio, `bytes` big), the
     /// same one every time. Exported while unsealed; `port` empty once
     /// sealed.
@@ -509,6 +593,12 @@ impl Client {
 /// I/O queues per NVMe/TCP connect (see `Nvme::connect`).
 pub const NVME_IO_QUEUES: &str = "4";
 
+/// How long the kernel keeps reconnecting a lost controller before it
+/// gives the controller up (`nvme connect --ctrl-loss-tmo`), by default.
+pub const CTRL_LOSS_TMO_SECS: i64 = 600;
+/// Seconds between the kernel's reconnect attempts, by default.
+pub const RECONNECT_DELAY_SECS: u64 = 10;
+
 /// Host-side NVMe/TCP initiator operations. Paths are parameters so tests
 /// can point at a tempdir instead of /sys and /dev.
 #[derive(Clone)]
@@ -517,6 +607,18 @@ pub struct Nvme {
     pub qemu_img_bin: String,
     /// `/sys/class/nvme`
     pub sys_class: String,
+    /// `--ctrl-loss-tmo`: seconds the kernel keeps reconnecting a lost
+    /// controller before deleting it; -1 is for ever (before 0.25).
+    pub ctrl_loss_tmo: i64,
+    /// `--reconnect-delay`: seconds between those attempts.
+    pub reconnect_delay: u64,
+    /// The file holding this host's NQN (`/etc/nvme/hostnqn`), sent with
+    /// a claim so abe admits only this host. Missing: no NQN is sent.
+    pub hostnqn_file: String,
+    /// `/sys/block`, where a namespace's holders are.
+    pub sys_block: String,
+    /// `/proc`, scanned for open handles on a namespace.
+    pub proc_dir: String,
 }
 
 impl Default for Nvme {
@@ -525,8 +627,97 @@ impl Default for Nvme {
             nvme_bin: "nvme".into(),
             qemu_img_bin: "qemu-img".into(),
             sys_class: "/sys/class/nvme".into(),
+            ctrl_loss_tmo: CTRL_LOSS_TMO_SECS,
+            reconnect_delay: RECONNECT_DELAY_SECS,
+            hostnqn_file: "/etc/nvme/hostnqn".into(),
+            sys_block: "/sys/block".into(),
+            proc_dir: "/proc".into(),
         }
     }
+}
+
+/// Why `nvme connect` failed, as far as its message tells.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnectFailure {
+    /// The port reset the connection (`-111`, connection refused): abe's
+    /// fence admits another address, or nothing listens there.
+    Refused,
+    /// Anything else (timeouts, a missing module, ...).
+    Other,
+}
+
+/// Classify an `nvme connect` error message.
+pub fn connect_failure(msg: &str) -> ConnectFailure {
+    let l = msg.to_ascii_lowercase();
+    if l.contains("-111") || l.contains("connection refused") || l.contains("econnrefused") {
+        ConnectFailure::Refused
+    } else {
+        ConnectFailure::Other
+    }
+}
+
+/// One NVMe controller on this host, from sysfs.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ctrl {
+    /// `nvme3`
+    pub name: String,
+    /// `tcp`, `pcie`, `rdma`, `loop`, ...
+    pub transport: String,
+    pub subsysnqn: String,
+    /// `live`, `connecting`, `resetting`, `deleting`, ...
+    pub state: String,
+    pub traddr: String,
+    /// The port (`trsvcid`), 0 when sysfs has none.
+    pub port: u16,
+    /// Block devices of its namespaces (`nvme3n1`; for a multipath path
+    /// `nvme3c3n1`, its head `nvme3n1`).
+    pub namespaces: Vec<String>,
+}
+
+impl Ctrl {
+    /// An abe export: NVMe/TCP to a port in abe's range, with a volume id
+    /// (32 hex characters) as the subsystem NQN. Never a local PCIe disk.
+    pub fn is_abe(&self, ports: std::ops::RangeInclusive<u16>) -> bool {
+        self.transport == "tcp"
+            && ports.contains(&self.port)
+            && self.subsysnqn.len() == 32
+            && self.subsysnqn.bytes().all(|b| b.is_ascii_hexdigit())
+    }
+}
+
+/// `traddr=10.22.0.1,trsvcid=23005,src_addr=...` → (traddr, port).
+pub fn parse_ctrl_address(s: &str) -> (String, u16) {
+    let mut a = String::new();
+    let mut p = 0;
+    for kv in s.trim().split(',') {
+        match kv.split_once('=') {
+            Some(("traddr", v)) => a = v.to_string(),
+            Some(("trsvcid", v)) => p = v.parse().unwrap_or(0),
+            _ => {}
+        }
+    }
+    (a, p)
+}
+
+/// `nvme3c3n1` → `nvme3n1`; `nvme3n1` as it is; anything else `None`.
+fn namespace_head(entry: &str) -> Option<String> {
+    fn digits(s: &str) -> (&str, &str) {
+        let n = s.bytes().take_while(u8::is_ascii_digit).count();
+        s.split_at(n)
+    }
+    let (a, rest) = digits(entry.strip_prefix("nvme")?);
+    let rest = match rest.strip_prefix('c') {
+        Some(r) => {
+            let (c, r) = digits(r);
+            if c.is_empty() {
+                return None;
+            }
+            r
+        }
+        None => rest,
+    };
+    let (ns, end) = digits(rest.strip_prefix('n')?);
+    (!a.is_empty() && !ns.is_empty() && end.is_empty()).then(|| format!("nvme{a}n{ns}"))
 }
 
 impl Nvme {
@@ -535,15 +726,98 @@ impl Nvme {
         connected_in(Path::new(&self.sys_class), nqn)
     }
 
-    /// Attach the volume; a no-op if already attached. `ctrl-loss-tmo -1`
-    /// keeps retrying forever when the exporter is away, so the guest
-    /// stalls instead of taking I/O errors. `NVME_IO_QUEUES` I/O queues
-    /// (one TCP connection each): the default, one per host CPU, meant 17
-    /// connections per volume, which does not scale to hundreds of volumes.
+    /// This host's NQN, if `hostnqn_file` has one.
+    pub fn hostnqn(&self) -> Option<String> {
+        let s = std::fs::read_to_string(&self.hostnqn_file).ok()?;
+        let s = s.trim();
+        (s.starts_with("nqn.") && s.len() <= 223).then(|| s.to_string())
+    }
+
+    /// Every NVMe controller sysfs lists, sorted by name.
+    pub fn controllers(&self) -> Vec<Ctrl> {
+        let Ok(rd) = std::fs::read_dir(&self.sys_class) else {
+            return vec![];
+        };
+        let read = |p: &Path| {
+            std::fs::read_to_string(p)
+                .map(|s| s.trim().to_string())
+                .unwrap_or_default()
+        };
+        let mut out: Vec<Ctrl> = rd
+            .flatten()
+            .filter_map(|e| {
+                let name = e.file_name().to_string_lossy().to_string();
+                let dir = e.path();
+                let subsysnqn = read(&dir.join("subsysnqn"));
+                if subsysnqn.is_empty() {
+                    return None;
+                }
+                let (traddr, port) = parse_ctrl_address(&read(&dir.join("address")));
+                let mut namespaces: Vec<String> = std::fs::read_dir(&dir)
+                    .map(|rd| {
+                        rd.flatten()
+                            .filter_map(|n| namespace_head(&n.file_name().to_string_lossy()))
+                            .collect()
+                    })
+                    .unwrap_or_default();
+                namespaces.sort();
+                namespaces.dedup();
+                Some(Ctrl {
+                    name,
+                    transport: read(&dir.join("transport")),
+                    subsysnqn,
+                    state: read(&dir.join("state")),
+                    traddr,
+                    port,
+                    namespaces,
+                })
+            })
+            .collect();
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+        out
+    }
+
+    /// Every `/dev/nvme*` some process has open (one scan of `/proc`).
+    pub fn open_devs(&self) -> std::collections::BTreeSet<String> {
+        open_nvme_devs(Path::new(&self.proc_dir))
+    }
+
+    /// Is any namespace of `c` in use on this host: a holder in sysfs (a
+    /// device-mapper or md on top), or a process with it open (QEMU,
+    /// qemu-img, a mount; `open` is [`Nvme::open_devs`])? Errs on the side
+    /// of "in use": a namespace whose holders cannot be read counts as held.
+    pub fn in_use(&self, c: &Ctrl, open: &std::collections::BTreeSet<String>) -> bool {
+        for ns in &c.namespaces {
+            if open.contains(&format!("/dev/{ns}")) {
+                return true;
+            }
+            let h = Path::new(&self.sys_block).join(ns).join("holders");
+            match std::fs::read_dir(&h) {
+                Ok(mut rd) => {
+                    if rd.next().is_some() {
+                        return true;
+                    }
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(_) => return true,
+            }
+        }
+        false
+    }
+
+    /// Attach the volume; a no-op if already attached. A lost exporter
+    /// is retried by the kernel every `reconnect_delay` seconds for
+    /// `ctrl_loss_tmo` seconds (finite by default since 0.25: a box no
+    /// longer reconnects for ever to a port that is fenced to someone
+    /// else). `NVME_IO_QUEUES` I/O queues (one TCP connection each): the
+    /// default, one per host CPU, meant 17 connections per volume, which
+    /// does not scale to hundreds of volumes.
     pub async fn connect(&self, d: &Disk) -> Result<()> {
         if self.connected(d.nqn()) {
             return Ok(());
         }
+        let tmo = self.ctrl_loss_tmo.to_string();
+        let delay = self.reconnect_delay.max(1).to_string();
         let out = Command::new(&self.nvme_bin)
             .args([
                 "connect",
@@ -556,7 +830,9 @@ impl Nvme {
                 "-n",
                 d.nqn(),
                 "--ctrl-loss-tmo",
-                "-1",
+                &tmo,
+                "--reconnect-delay",
+                &delay,
                 "--nr-io-queues",
                 NVME_IO_QUEUES,
             ])
@@ -576,6 +852,23 @@ impl Nvme {
                     err
                 );
             }
+        }
+        Ok(())
+    }
+
+    /// Drop one controller by device name (`nvme disconnect -d nvme3`).
+    pub async fn disconnect_ctrl(&self, name: &str) -> Result<()> {
+        let out = Command::new(&self.nvme_bin)
+            .args(["disconnect", "-d", name])
+            .output()
+            .await
+            .with_context(|| format!("running {}", self.nvme_bin))?;
+        if !out.status.success() && Path::new(&self.sys_class).join(name).exists() {
+            bail!(
+                "nvme disconnect -d {name}: {} {}",
+                out.status,
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
         }
         Ok(())
     }
@@ -710,6 +1003,38 @@ pub fn round_up_mib(n: u64) -> u64 {
     n.div_ceil(MIB) * MIB
 }
 
+/// Every `/dev/nvme*` a process under `proc` holds open, from
+/// `/proc/<pid>/fd/*` links; processes it may not look into are skipped
+/// (xdebbied runs as root, so that is none in practice).
+fn open_nvme_devs(proc: &Path) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
+    let Ok(rd) = std::fs::read_dir(proc) else {
+        return out;
+    };
+    for p in rd.flatten() {
+        if !p
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        {
+            continue;
+        }
+        let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else {
+            continue;
+        };
+        for fd in fds.flatten() {
+            if let Ok(t) = std::fs::read_link(fd.path()) {
+                let t = t.to_string_lossy();
+                if t.starts_with("/dev/nvme") {
+                    out.insert(t.into_owned());
+                }
+            }
+        }
+    }
+    out
+}
+
 /// Scan `<sys_class>/nvme*/subsysnqn` for `nqn`.
 fn connected_in(sys_class: &Path, nqn: &str) -> bool {
     let Ok(rd) = std::fs::read_dir(sys_class) else {
@@ -804,7 +1129,7 @@ mod tests {
         let argv = std::fs::read_to_string(&log).unwrap();
         assert_eq!(
             argv.trim(),
-            "connect -t tcp -a 127.0.0.1 -s 44001 -n absent --ctrl-loss-tmo -1 --nr-io-queues 4"
+            "connect -t tcp -a 127.0.0.1 -s 44001 -n absent --ctrl-loss-tmo 600 --reconnect-delay 10 --nr-io-queues 4"
         );
         n.disconnect("absent").await.unwrap(); // not in sysfs → no call
         assert_eq!(std::fs::read_to_string(&log).unwrap().lines().count(), 1);

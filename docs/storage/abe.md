@@ -118,10 +118,12 @@ be promised) and `TLS yes`. `xdctl vm describe demo` lists the VM's
    retry get the same volume back. Against an older abe (no `GET /version`)
    xdebbied logs that once and makes unnamed volumes, filling the root with
    a full copy.
-3. The host attaches each volume:
-   `nvme connect -t tcp -a TRADDR -s PORT -n ID --ctrl-loss-tmo -1 --nr-io-queues 4`.
-   It retries for ever if the exporter is away, so the guest stalls rather
-   than getting I/O errors. abe sets the namespace's `device_uuid` to the
+3. The host claims each volume (abe 0.10.0 or later;
+   [Fenced volumes](fenced-volumes.md)) and attaches it:
+   `nvme connect -t tcp -a TRADDR -s PORT -n ID --ctrl-loss-tmo 600 --reconnect-delay 10 --nr-io-queues 4`.
+   If the exporter is away the kernel retries every 10 seconds for 10
+   minutes (`nvme_reconnect_delay_secs`, `nvme_ctrl_loss_tmo_secs`), so the
+   guest stalls through an abe restart, then gets I/O errors. abe sets the namespace's `device_uuid` to the
    volume id, so udev makes `/dev/disk/by-id/nvme-uuid.ID`, a path that
    survives reboots and reconnects.
 4. Without thin clones, the root is filled once from the host's copy of the
@@ -204,8 +206,9 @@ abe_max_metadata_percent = 80.0
 abe hands out ports lowest-free and re-exports everything when it
 restarts, so a volume may come back on another port. Before starting a
 stopped abe VM, before provisioning one whose disks exist, and before
-attaching a volume, xdebbied asks `GET /id/ID` for each disk that is not
-connected. When the address or port changed, it drops any controller still
+attaching a volume, xdebbied takes the claim of each disk that is not
+connected (`GET /claim/ID`, then `POST /claim/ID`; with an abe older than
+0.10.0, `GET /id/ID`); the reply says where it is exported. When the address or port changed, it drops any controller still
 retrying the old one (`nvme disconnect`), updates the record, and logs
 `abe moved ID from OLD to NEW; record updated`. A connected disk is left
 alone: its controller follows the exporter.
@@ -222,8 +225,11 @@ handshake shows in the log and in the host's inventory error as
 abe opens an NVMe/TCP port only to the box that asked for it: the client
 address of the call that made it goes into an nftables set on the abe host,
 and everyone else gets a reset. `nvme connect` always runs on the box that
-made the abe call, and the endpoint refresh re-asks `GET /id` before each
-connect, so the fence follows when a VM moves or abe restarts.
+made the abe call, and the endpoint refresh claims the volume before each
+connect, so the fence follows when a VM moves or abe restarts. A claim
+another box holds is never taken without an approved retry, and
+controllers this box does not use are dropped:
+[Fenced volumes](fenced-volumes.md).
 
 ## Addresses
 

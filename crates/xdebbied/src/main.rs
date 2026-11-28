@@ -11,6 +11,7 @@ mod dhcp;
 mod discovery;
 mod election;
 mod enroll;
+mod fenced;
 mod keyed_lock;
 mod leader;
 mod libvirt;
@@ -265,9 +266,20 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             nvme_bin: cfg.nvme.clone(),
             qemu_img_bin: cfg.qemu_img.clone(),
             sys_class: cfg.nvme_sys.clone(),
+            ctrl_loss_tmo: cfg.nvme_ctrl_loss_tmo_secs,
+            reconnect_delay: cfg.nvme_reconnect_delay_secs,
+            ..abe::Nvme::default()
         },
         base_locks: Arc::default(),
         network: cfg.network.clone(),
+        // The ledger of volumes this box backs off from or gave up on:
+        // fenced.json beside the state file, so a give-up outlasts a
+        // restart (crate::fenced).
+        guard: Arc::new(fenced::Guard::open(
+            Some(cfg.state_dir().join("fenced.json")),
+            &leader::local_hostname(),
+            cfg.nvme_backoff(),
+        )),
     });
 
     if let Some(Cmd::Check) = cli.cmd {
@@ -473,6 +485,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     };
     tokio::spawn(rec.run());
     tokio::spawn(mesh.clone().run());
+    // Every box watches its own NVMe controllers: orphans go, lost and
+    // stuck ones are reported (crate::fenced). A pass now, then every
+    // nvme_watch_secs; 0 turns it off.
+    if cfg.nvme_watch_secs > 0 {
+        tokio::spawn(fenced::watch(
+            hv.clone(),
+            store.clone(),
+            cfg.hosts.clone(),
+            cfg.nvme_watch(),
+        ));
+    }
 
     // Followers: tell the leader about this box's hypervisor and shadow
     // its store (registrar.rs, mirror.rs).
@@ -557,6 +580,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             .unwrap_or_else(|e| fatal_config(e)),
     );
 
+    let fenced_api = fenced::FencedApi {
+        guard: hv.guard.clone(),
+        store: store.clone(),
+        http: cfg.http_client(std::time::Duration::from_secs(10)),
+        tokens: token.clone(),
+        me_url: api_url.clone(),
+    };
     let app = api::router(api::App {
         store,
         cfg: cfg.clone(),
@@ -576,6 +606,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }),
         settings: Some(settings),
         client_config: Some(Arc::new(client_config::ClientConfigCtl::new(&cfg))),
+        fenced: Some(fenced_api),
     });
     serve(&cfg, listen, app).await
 }

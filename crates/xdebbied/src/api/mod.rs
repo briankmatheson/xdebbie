@@ -83,6 +83,9 @@ pub struct App {
     pub settings: Option<Arc<crate::settings::SettingsCtl>>,
     /// `/v1/client-config`: what xdj clients are told; `None` in tests.
     pub client_config: Option<Arc<crate::client_config::ClientConfigCtl>>,
+    /// `/v1/fenced`: volumes boxes back off from or gave up on; `None`
+    /// in tests.
+    pub fenced: Option<crate::fenced::FencedApi>,
 }
 
 /// A ledger entry that is taken back when dropped, however the create
@@ -129,6 +132,9 @@ impl IntoResponse for ApiErr {
 impl ApiErr {
     pub fn internal(msg: impl Into<String>) -> Self {
         ApiErr(StatusCode::INTERNAL_SERVER_ERROR, msg.into())
+    }
+    pub fn status(st: StatusCode, msg: impl Into<String>) -> Self {
+        ApiErr(st, msg.into())
     }
     /// 409: the request is well formed but this box will not do it.
     pub fn refused(msg: impl Into<String>) -> Self {
@@ -217,6 +223,12 @@ pub fn router(app: App) -> Router {
             Some(c) => crate::client_config::router(c.clone()),
             None => Router::new(),
         })
+        // Fenced volumes (fenced.rs): this box's, and every box's it knows
+        // of, gathered here; never forwarded.
+        .merge(match &app.fenced {
+            Some(f) => crate::fenced::router(f.clone()),
+            None => Router::new(),
+        })
         .layer(middleware::from_fn_with_state(
             app.token.clone(),
             authenticate,
@@ -277,6 +289,17 @@ fn client_may(method: &axum::http::Method, path: &str) -> bool {
     )
 }
 
+/// What the settings token (the aviary page) opens: the runtime settings,
+/// and the fenced volumes with their approved retry.
+fn settings_may(method: &axum::http::Method, path: &str) -> bool {
+    matches!(
+        (method, path.trim_end_matches('/')),
+        (_, "/settings")
+            | (&axum::http::Method::GET, "/fenced")
+            | (&axum::http::Method::POST, "/fenced/retry")
+    )
+}
+
 /// What the enroll-only token opens: the list, one enrolment, approve, deny.
 fn enroll_may(method: &axum::http::Method, path: &str) -> bool {
     let p = path.trim_end_matches('/');
@@ -325,10 +348,10 @@ pub async fn authenticate(
     // Nested under /v1, the path may arrive with or without the prefix.
     let path = req.uri().path();
     let path = path.strip_prefix("/v1").unwrap_or(path);
-    if authn == Authn::Settings && path.trim_end_matches('/') != "/settings" {
+    if authn == Authn::Settings && !settings_may(req.method(), path) {
         return ApiErr(
             StatusCode::FORBIDDEN,
-            "the settings token opens /v1/settings only".into(),
+            "the settings token opens /v1/settings and /v1/fenced only".into(),
         )
         .into_response();
     }
@@ -1714,6 +1737,7 @@ mod tests {
             agent: None,
             settings: None,
             client_config: None,
+            fenced: None,
         };
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
@@ -2044,6 +2068,7 @@ mod tests {
             agent: None,
             settings: None,
             client_config: None,
+            fenced: None,
         };
         let roots = crate::tls::client_roots(&paths.ca_cert, &dir.path().join("nonexistent"));
         let sc = crate::tls::server_config(&paths.server_cert, &paths.server_key, roots).unwrap();

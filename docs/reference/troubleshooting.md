@@ -137,6 +137,25 @@ hosts failed it.
 | `pinned elsewhere` | pinned to a host the leader does not know yet; a box registers within seconds of its daemon starting |
 | `failure domain`, `labels`, `not control-plane eligible`, `strict anti-affinity` | the VM's placement rules exclude every host ([Scheduling](../compute/scheduling.md#filters)) |
 
+## An abe VM will not start: claim refused, fenced off, gave up
+
+The VM's `message` (`xdctl vm describe VM`) and the log at error level
+(`journalctl -u xdebbied -p err`) say which volume and who holds it.
+
+| Message | Meaning | Fix |
+|---|---|---|
+| `volume ID claim refused: abe ... says BOX holds volume ID` | another box holds the claim; nothing connects | make sure BOX does not use it, then let it be (it goes on its own if BOX lets go) or approve a retry |
+| `backing off volume ID after N failure(s)` | waiting between tries (1 s doubling to 300 s) | nothing; it tries again by itself |
+| `gave up on volume ID (...)` | refused until the backoff reached its cap; no more tries, not even after a restart | two admins (or an owner) approve a retry: `POST /v1/fenced/retry`, or a dashboard that sends it ([Fenced volumes](../storage/fenced-volumes.md#approving-a-retry)) |
+| `split brain` | abe gave the volume to another box while a VM here used it; that VM is paused | find which copy of the VM is the real one; approve a retry only on that box |
+
+`GET /v1/fenced` lists every box's entries. A box whose console fills with
+`nvme nvmeN: failed to connect socket: -111` and `Reconnecting in 10
+seconds` has controllers to ports that are fenced to someone else: the NVMe
+watch disconnects those that nothing uses within `nvme_orphan_grace_secs`
+of starting, and controllers connected by 0.25 give up by themselves after
+`nvme_ctrl_loss_tmo_secs`.
+
 ## A host says Ready but nothing runs there
 
 `STATUS Ready` in `xdctl host ls` means the host has been reached at least

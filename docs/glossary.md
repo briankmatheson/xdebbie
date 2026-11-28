@@ -81,6 +81,9 @@ conditions, and the agent operations.
   a hub; no Geneve. [Clients and the hub](network/clients.md)
 - **client config** (`[clients]`, `/v1/client-config`): DNS zones, search
   domains and a banner a hub tells its clients. [What clients are told](network/clients.md#what-clients-are-told-dns-search-welcome)
+- **claim** (abe 0.10): a volume's one holder, with an epoch that only
+  grows; xdebbied takes it (`POST /claim/ID`) before it connects, and never
+  takes one another box holds without an approved retry. [Claim before connect](storage/fenced-volumes.md#claim-before-connect)
 - **clone**: a thin abe root disk made from a base volume.
   [Base volumes](storage/abe.md#base-volumes)
 - **Cluster API**: the Kubernetes project capx plugs xdebbie into.
@@ -148,6 +151,9 @@ conditions, and the agent operations.
 - **fence** (port fence): abe opens an export only to the box that asked.
   [TLS and the port fence](storage/abe.md#tls-and-the-port-fence). See
   also **MAC fence** and **partition fence**.
+- **fenced volume** (`/v1/fenced`): a volume a box backs off from, or gave
+  up on, because abe gave it to another box or the port refused it.
+  [Fenced volumes](storage/fenced-volumes.md)
 - **filter**: a scheduler test a host must pass. [Filters](compute/scheduling.md#filters)
 - **fingerprint**: `sha256:` of the CA, checked when joining; tokens are
   shown by a 12-digit fingerprint. [Security](compute/security.md)
@@ -162,6 +168,9 @@ conditions, and the agent operations.
   the version the kernel matches. [Mesh spec](reference/mesh-spec.md#status)
 - **Geneve**: the tunnel protocol carrying the overlay between boxes
   (`gnv-bN`, UDP 6081). [The overlay](network/mesh.md#the-overlay-geneve)
+- **give up** (fenced volume): stop trying a refused volume once the
+  backoff reaches `nvme_retry_max_secs`; it lasts through restarts until
+  two admins or an owner approve a retry. [Back off, then give up](storage/fenced-volumes.md#back-off-then-give-up)
 - **grow** (`xdctl volume grow`): make a volume bigger in place.
   [Grow a volume](storage/volumes.md#grow-a-volume)
 
@@ -230,6 +239,9 @@ conditions, and the agent operations.
 
 ## O
 
+- **orphan** (NVMe controller): a controller to an abe port that no VM,
+  volume or process on the box uses; the NVMe watch disconnects it.
+  [The NVMe watch](storage/fenced-volumes.md#the-nvme-watch)
 - **overcommit**: how far a host's CPUs or memory may be promised beyond
   what it has. [Capacity](compute/scheduling.md#capacity)
 - **overlay**: the VM network, `10.23.0.0/16`, one L2 segment across
@@ -279,6 +291,9 @@ conditions, and the agent operations.
 
 ## R
 
+- **retry** (fenced volume, `POST /v1/fenced/retry`): approved by two
+  different admins or one owner; may take the claim from another box.
+  [Approving a retry](storage/fenced-volumes.md#approving-a-retry)
 - **reboot** (`xdctl vm reboot`): restart a running VM.
   [Start, stop, reboot](compute/vms.md#start-stop-reboot)
 - **reconcile**: compare what should be with what is, and take one step
@@ -311,6 +326,9 @@ conditions, and the agent operations.
   `mesh_routed`. [API](reference/api.md#settings)
 - **spec**, **status**: what you want, and what is; used for VMs and the
   mesh. [Mesh spec](reference/mesh-spec.md)
+- **split brain** (fenced volume): abe gave a volume to another box while a
+  VM here still has it open; xdebbied pauses that VM and gives the volume up.
+  [The NVMe watch](storage/fenced-volumes.md#the-nvme-watch)
 - **standalone**: a box leading alone, discovery off.
   [The leader](compute/leader.md)
 - **start**, **stop**: power a VM on, or shut it down by ACPI.

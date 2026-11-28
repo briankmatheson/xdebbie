@@ -76,14 +76,46 @@ PUT /v1/settings   {"discovery": true}   -> the whole object, as now applied
 A `PUT` that cannot be applied answers `409` with the reason (for
 example `mesh_routed` on a box without `[network]`). Besides the cluster
 token and cluster client certificates, the token in
-`settings_token_file` is accepted here, and answers `403` everywhere
-else: hand that one to a caller that only flips these switches, such as a
+`settings_token_file` is accepted here (and at
+[`/v1/fenced`](#fenced-volumes)), and answers `403` everywhere else: hand that one to a caller that only flips these switches, such as a
 dashboard.
 
 Likewise the token in `schedule_token_file` opens only the dry run,
 `POST /v1/schedule`, and answers `403` everywhere else (reads included).
 It creates nothing: hand it to a caller that asks whether one more VM
 would fit before it asks a cluster for one.
+
+## Fenced volumes
+
+Volumes a box backs off from or gave up on ([Fenced volumes](../storage/fenced-volumes.md)).
+*Box-local*: the box asked answers for itself and for every other box in
+its store, whose agents it asks (4 seconds each). Besides the cluster token
+and cluster certificates, the settings token opens these two routes.
+
+```text
+GET /v1/fenced -> {"volumes": [ENTRY, ...], "unreachable": [{"agent": URL, "error": TEXT}]}
+```
+
+An `ENTRY`: `id`, `server` (its abe), `what` (`vm NAME root`,
+`volume NAME of vm NAME`, `nvme3 (ADDRESS:PORT)`), `kind` (`claim_refused`,
+`fenced`, `lost_to_holder`, `split_brain`, `stuck`, `unreachable`),
+`holder` (the box abe names, if any), `error`, `attempts`, `first`,
+`last`, `next` (no try before; null once given up), `given_up` (when, or
+null), `approved` (`{admins, owner, at}` while an approved retry runs),
+`paused` (domains a split brain paused), `box` (the box it is on) and
+`agent` (the URL it was reached at; absent for the box asked).
+
+```text
+POST /v1/fenced/retry {"box": BOX, "agent": AGENT, "id": ID, "admins": [A, B]}
+POST /v1/fenced/retry {"box": BOX, "agent": AGENT, "id": ID, "owner": O}
+```
+
+Approves a retry: the backoff starts over, the next try is now, and it may
+take the claim from another holder. Needs two different admins or an
+owner, else `403`; `404` if that box has no entry for the volume; `400` for
+an `agent` that is not one in the store. Answers the entry as it now is.
+The box's own routes behind these are `POST /v1/agent/fenced` and
+`POST /v1/agent/fenced/retry` (the cluster token or a cluster certificate).
 
 ## Enrolment
 
