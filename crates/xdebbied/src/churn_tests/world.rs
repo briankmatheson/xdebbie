@@ -33,6 +33,9 @@ pub struct World {
     /// holds it. Taken before a connect, refused while another box holds
     /// it, kept across a detach.
     pub claims: BTreeMap<String, String>,
+    /// Volume id -> (box, VM) it is plugged into: a running guest holds
+    /// the namespace open, so the NVMe watch leaves it.
+    pub plugged: BTreeMap<String, (String, Uuid)>,
     /// (caller, target box index) -> last successful inventory, by the
     /// caller's own call (the only way a box "reaches" another).
     pub reached: BTreeMap<(usize, usize), Duration>,
@@ -227,6 +230,7 @@ impl Hypervisor for SimLibvirt {
             );
         }
         w.claims.insert(vol.id.clone(), self.me.clone());
+        w.plugged.insert(vol.id.clone(), (self.me.clone(), vm.id));
         w.connected
             .entry(vol.id.clone())
             .or_default()
@@ -238,6 +242,9 @@ impl Hypervisor for SimLibvirt {
         self.note(&mut w, host, "detach_volume", None);
         if let Some(s) = w.connected.get_mut(&vol.id) {
             s.remove(&self.me);
+        }
+        if w.plugged.get(&vol.id).is_some_and(|(b, _)| *b == self.me) {
+            w.plugged.remove(&vol.id);
         }
         Ok(())
     }

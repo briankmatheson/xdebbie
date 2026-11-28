@@ -56,6 +56,11 @@ pub const KNOWN: &[Known] = &[
         excuses_in_run: &[],
     },
     Known {
+        name: "volume_claims_released",
+        why: "xdebbie#77: deleting a box leaves its volume claims with abe: its volumes are refused on every other box until a retry is approved by hand (regress::deleting_a_box_leaves_its_volume_claims_stuck)",
+        excuses_in_run: &[],
+    },
+    Known {
         name: "join_during_split",
         why: "xdebbie#76: a box that joins while the mesh is split is known to its side only, so the other side's majority check counts too few boxes; with a join on each side of an even split both sides place (regress::joins_on_both_sides_of_a_split_give_two_majorities)",
         excuses_in_run: &[],
