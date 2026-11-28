@@ -46,18 +46,28 @@ pub struct Frame {
 
 #[derive(Default)]
 struct Bus {
-    inbox: Vec<VecDeque<(Vec<u8>, SocketAddr)>>,
+    /// Per box: (datagram, source, when it may be read).
+    inbox: Vec<VecDeque<(Vec<u8>, SocketAddr, Instant)>>,
     addr: Vec<SocketAddr>,
     unplugged: Vec<bool>,
     /// Links that carry nothing, as unordered pairs.
     cut: HashSet<(usize, usize)>,
+    /// Links that carry nothing one way, as (from, to).
+    oneway: HashSet<(usize, usize)>,
+    /// Per box: how late everything it sends or hears arrives.
+    delay: Vec<Duration>,
     log: Vec<Frame>,
+    /// Keep the frame log (off for long runs: it only grows).
+    no_log: bool,
 }
 
 impl Bus {
     fn linked(&self, a: usize, b: usize) -> bool {
         a == b
             || !(self.unplugged[a] || self.unplugged[b] || self.cut.contains(&(a.min(b), a.max(b))))
+    }
+    fn hears(&self, from: usize, to: usize) -> bool {
+        self.linked(from, to) && (from == to || !self.oneway.contains(&(from, to)))
     }
 }
 
@@ -132,12 +142,27 @@ impl Lan {
         b.addr
             .push(SocketAddr::from(([192, 0, 2, 10 + i as u8], 23442)));
         b.unplugged.push(false);
+        b.delay.push(Duration::ZERO);
         i
     }
 
     /// Start a box running `spec`.
     pub fn spawn(&self, spec: Spec) -> SimBox {
         let idx = self.attach();
+        self.spawn_at(idx, spec)
+    }
+
+    /// The daemon on `old`'s machine starts again as `spec` (usually
+    /// `spec.restarted()`): same port on the LAN, same address and API
+    /// URL, nothing queued for the dead process.
+    pub fn respawn(&self, old: SimBox, spec: Spec) -> SimBox {
+        let idx = old.idx;
+        drop(old);
+        self.bus.lock().unwrap().inbox[idx].clear();
+        self.spawn_at(idx, spec)
+    }
+
+    fn spawn_at(&self, idx: usize, spec: Spec) -> SimBox {
         let ip = self.bus.lock().unwrap().addr[idx].ip();
         let host = Arc::new(SimHost {
             uptime: spec.uptime,
@@ -148,15 +173,23 @@ impl Lan {
             origin: self.origin,
         });
         let api_url = format!("https://{ip}:23443");
+        let vm_count = Arc::new(AtomicUsize::new(spec.vm_count));
         let config = DiscoveryConfig {
             multicast_addr: "239.0.0.42:23442".into(),
             bind_addr: None,
             hostname: spec.name.clone(),
             // A name nobody resolves, so peers must swap in the address
-            // (reach.rs), as on a fresh LAN without DNS.
-            api_url: format!("https://{}.invalid:23443", spec.name),
+            // (reach.rs), as on a fresh LAN without DNS. Or the address
+            // itself: the lookup runs on a blocking thread, during which
+            // the paused clock may jump, so a run that must replay exactly
+            // (churn_tests) announces its address.
+            api_url: if spec.announce_address {
+                api_url.clone()
+            } else {
+                format!("https://{}.invalid:23443", spec.name)
+            },
             addrs: vec![ip],
-            vm_count: Arc::new(AtomicUsize::new(spec.vm_count)),
+            vm_count: vm_count.clone(),
             enable_discovery: spec.enabled,
             tokens: spec.tokens.map(|t| Arc::new(Tokens::in_memory(t))),
             accept_unsigned: spec.accept_unsigned,
@@ -190,6 +223,7 @@ impl Lan {
             leadership,
             host,
             task,
+            vm_count,
         }
     }
 
@@ -224,13 +258,62 @@ impl Lan {
 
     /// Restore every cut link (unplugged boxes stay unplugged).
     pub fn heal(&self) {
-        self.bus.lock().unwrap().cut.clear();
+        let mut b = self.bus.lock().unwrap();
+        b.cut.clear();
+        b.oneway.clear();
+    }
+
+    /// Cut the links between `a` and every box in `b`, or restore them.
+    pub fn set_cut(&self, a: usize, b: &[usize], cut: bool) {
+        let mut bus = self.bus.lock().unwrap();
+        for &b in b {
+            if a == b {
+                continue;
+            }
+            let k = (a.min(b), a.max(b));
+            if cut {
+                bus.cut.insert(k);
+            } else {
+                bus.cut.remove(&k);
+            }
+        }
+    }
+
+    /// Drop (or carry again) whatever `from` sends to `to`.
+    pub fn set_oneway(&self, from: usize, to: usize, cut: bool) {
+        let mut bus = self.bus.lock().unwrap();
+        if cut {
+            bus.oneway.insert((from, to));
+        } else {
+            bus.oneway.remove(&(from, to));
+        }
+    }
+
+    /// Unplug (or plug back) a box by index.
+    pub fn set_unplugged(&self, idx: usize, unplugged: bool) {
+        self.bus.lock().unwrap().unplugged[idx] = unplugged;
+    }
+
+    /// Everything box `idx` sends or hears arrives `d` late.
+    pub fn set_delay(&self, idx: usize, d: Duration) {
+        self.bus.lock().unwrap().delay[idx] = d;
+    }
+
+    /// Would a connection between `a` and `b` work now (both ways)?
+    pub fn connected(&self, a: usize, b: usize) -> bool {
+        let bus = self.bus.lock().unwrap();
+        bus.hears(a, b) && bus.hears(b, a)
+    }
+
+    /// Stop keeping the frame log.
+    pub fn no_log(&self) {
+        self.bus.lock().unwrap().no_log = true;
     }
 
     /// Deliver `bytes` to `to` as if sent from `src`: an attacker on the
     /// segment, or a replay.
     pub fn inject(&self, to: &SimBox, bytes: Vec<u8>, src: SocketAddr) {
-        self.bus.lock().unwrap().inbox[to.idx].push_back((bytes, src));
+        self.bus.lock().unwrap().inbox[to.idx].push_back((bytes, src, Instant::now()));
     }
 
     /// Everything sent so far.
@@ -250,22 +333,34 @@ impl Transport for Port {
         let mut bus = self.bus.lock().unwrap();
         let src = bus.addr[self.idx];
         let at = self.origin.elapsed();
-        bus.log.push(Frame {
-            at,
-            from: self.idx,
-            src,
-            bytes: bytes.to_vec(),
-        });
+        if !bus.no_log {
+            bus.log.push(Frame {
+                at,
+                from: self.idx,
+                src,
+                bytes: bytes.to_vec(),
+            });
+        }
+        let now = Instant::now();
         for j in 0..bus.inbox.len() {
-            if bus.linked(self.idx, j) {
-                bus.inbox[j].push_back((bytes.to_vec(), src));
+            if bus.hears(self.idx, j) {
+                let due = now + bus.delay[self.idx] + bus.delay[j];
+                bus.inbox[j].push_back((bytes.to_vec(), src, due));
             }
         }
         Ok(())
     }
 
     fn recv(&self) -> Result<Option<(Vec<u8>, SocketAddr)>> {
-        Ok(self.bus.lock().unwrap().inbox[self.idx].pop_front())
+        let mut bus = self.bus.lock().unwrap();
+        let q = &mut bus.inbox[self.idx];
+        let now = Instant::now();
+        // Delays are per box, so a queue is in order of arrival unless a
+        // delay changed; take the first datagram that is due.
+        let Some(i) = q.iter().position(|(_, _, due)| *due <= now) else {
+            return Ok(None);
+        };
+        Ok(q.remove(i).map(|(b, s, _)| (b, s)))
     }
 }
 
@@ -324,6 +419,8 @@ pub struct Spec {
     pub accept_unsigned: bool,
     pub enabled: bool,
     pub skew_secs: i64,
+    /// Announce the API by address, not by an unresolvable name.
+    pub announce_address: bool,
 }
 
 /// The cluster token every box shares unless a test says otherwise.
@@ -347,6 +444,7 @@ impl Spec {
             accept_unsigned: false,
             enabled: true,
             skew_secs: 0,
+            announce_address: false,
         }
     }
 
@@ -383,6 +481,12 @@ impl Spec {
         self
     }
 
+    /// See [`Spec::announce_address`].
+    pub fn by_address(mut self) -> Self {
+        self.announce_address = true;
+        self
+    }
+
     pub fn skew(mut self, secs: i64) -> Self {
         self.skew_secs = secs;
         self
@@ -416,6 +520,8 @@ pub struct SimBox {
     pub leadership: Leadership,
     host: Arc<SimHost>,
     task: JoinHandle<()>,
+    /// VMs in this box's store, as the daemon keeps it for the election.
+    pub vm_count: Arc<AtomicUsize>,
 }
 
 impl SimBox {

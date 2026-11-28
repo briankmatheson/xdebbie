@@ -26,7 +26,9 @@ pub struct State {
 #[derive(Clone)]
 pub struct Store {
     inner: Arc<RwLock<State>>,
-    path: Arc<PathBuf>,
+    /// `None`: kept in memory only (the simulated cluster, which saves
+    /// what a restart reads itself).
+    path: Option<Arc<PathBuf>>,
 }
 
 impl Store {
@@ -41,8 +43,17 @@ impl Store {
         };
         Ok(Self {
             inner: Arc::new(RwLock::new(state)),
-            path: Arc::new(path),
+            path: Some(Arc::new(path)),
         })
+    }
+
+    /// A store that lives in memory only, starting from `state`.
+    #[cfg(test)]
+    pub fn in_memory(state: State) -> Self {
+        Self {
+            inner: Arc::new(RwLock::new(state)),
+            path: None,
+        }
     }
 
     pub async fn read(&self) -> State {
@@ -55,7 +66,9 @@ impl Store {
         let mut g = self.inner.write().await;
         let mut next = g.clone();
         let r = f(&mut next);
-        persist(&self.path, &next)?;
+        if let Some(p) = &self.path {
+            persist(p, &next)?;
+        }
         *g = next;
         Ok(r)
     }

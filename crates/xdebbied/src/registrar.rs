@@ -44,6 +44,12 @@ pub struct Registrar {
     pub tokens: Option<Arc<Tokens>>,
     /// This daemon's API URL: what the leader will call back.
     pub api_url: String,
+    /// libvirtd's listen address, when known; `None` looks it up
+    /// ([`own_records`]).
+    pub libvirt_addr: Option<String>,
+    /// Carries the PUTs instead of HTTP when set (agent.rs); `None` in
+    /// the daemon.
+    pub link: Option<crate::agent::HttpLink>,
 }
 
 /// `[[hosts]]` entry as another box must see it: reachable `uri`, this
@@ -66,9 +72,29 @@ pub fn own_records(cfg: &Config, api_url: &str) -> Vec<Host> {
     // the hostname is the fallback the join step uses too.
     let addr = crate::bootstrap::tls_certs::libvirtd_listen_addr()
         .unwrap_or_else(crate::leader::local_hostname);
+    own_records_at(cfg, api_url, &addr)
+}
+
+/// [`own_records`] with libvirtd's listen address given.
+pub fn own_records_at(cfg: &Config, api_url: &str, libvirt_addr: &str) -> Vec<Host> {
     cfg.hosts
         .iter()
-        .map(|h| remote_view(h, api_url, &addr))
+        .map(|h| remote_view(h, api_url, libvirt_addr))
+        .collect()
+}
+
+/// The domains the second-chance autostart at start must skip on `host`
+/// (xdebbie#64): every VM the store places on another host, and is not
+/// migrating here, as `domain_ref -> that host`. Starting one would run a
+/// second copy of a VM that runs there.
+pub fn autostart_elsewhere(s: &State, host: &str) -> std::collections::HashMap<String, String> {
+    s.vms
+        .values()
+        .filter_map(|v| {
+            let on = v.host.as_deref()?;
+            (on != host && v.migrate_to.as_deref() != Some(host))
+                .then(|| (v.domain_ref(), on.to_string()))
+        })
         .collect()
 }
 
@@ -125,7 +151,10 @@ pub fn seed_own_records(s: &mut State, own: Vec<Host>) -> Seeded {
 
 impl Registrar {
     fn hosts(&self) -> Vec<Host> {
-        own_records(&self.cfg, &self.api_url)
+        match &self.libvirt_addr {
+            Some(a) => own_records_at(&self.cfg, &self.api_url, a),
+            None => own_records(&self.cfg, &self.api_url),
+        }
     }
 
     pub async fn run(self) {
@@ -133,7 +162,7 @@ impl Registrar {
             return;
         }
         // (leader, what it has from us, when): nothing to do while unchanged.
-        let mut sent: Option<(String, Vec<Host>, std::time::Instant)> = None;
+        let mut sent: Option<(String, Vec<Host>, tokio::time::Instant)> = None;
         let mut last_err: Option<String> = None;
         loop {
             tokio::time::sleep(INTERVAL).await;
@@ -171,7 +200,7 @@ impl Registrar {
                     }
                 }
             }
-            sent = all.then(|| (leader.api_url.clone(), hosts, std::time::Instant::now()));
+            sent = all.then(|| (leader.api_url.clone(), hosts, tokio::time::Instant::now()));
         }
     }
 
@@ -181,6 +210,18 @@ impl Registrar {
             leader.api_url.trim_end_matches('/'),
             h.name
         );
+        if let Some(link) = &self.link {
+            let (code, body) = link(reqwest::Method::PUT, url.clone(), serde_json::to_vec(h)?)
+                .await
+                .with_context(|| format!("PUT {url}"))?;
+            if !(200..300).contains(&code) {
+                bail!(
+                    "PUT {url}: {code}: {}",
+                    String::from_utf8_lossy(&body).trim()
+                );
+            }
+            return Ok(());
+        }
         let mut r = self.http.put(&url).json(h);
         if let Some(t) = &self.tokens {
             r = r.bearer_auth(t.get().await.current);

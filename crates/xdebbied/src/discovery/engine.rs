@@ -579,7 +579,12 @@ impl DiscoveryEngine {
                 }
                 continue;
             }
+            // `biased`: when several are due at once, take them in this
+            // order rather than tokio's random one, so a simulated cluster
+            // (paused clock, where ticks coincide) replays exactly. None of
+            // them can starve another: three are periodic ticks.
             tokio::select! {
+                biased;
                 _ = announce_ticker.tick() => {
                     if let Err(e) = self.send_announce().await {
                         warn!("Failed to send announce: {}", e);

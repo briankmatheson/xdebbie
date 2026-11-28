@@ -5,6 +5,8 @@ mod abe;
 mod agent;
 mod api;
 mod bootstrap;
+#[cfg(test)]
+mod churn_tests;
 mod client_config;
 mod config;
 mod dhcp;
@@ -350,15 +352,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     {
         let st = store.read().await;
         for h in &cfg.hosts {
-            let elsewhere: std::collections::HashMap<String, String> = st
-                .vms
-                .values()
-                .filter_map(|v| {
-                    let on = v.host.as_deref()?;
-                    (on != h.name && v.migrate_to.as_deref() != Some(&h.name))
-                        .then(|| (v.domain_ref(), on.to_string()))
-                })
-                .collect();
+            let elsewhere = registrar::autostart_elsewhere(&st, &h.name);
             match hv.start_autostart_domains(h, &elsewhere).await {
                 Ok(0) => {}
                 Ok(n) => tracing::info!("started {} autostart domain(s) on {}", n, h.name),
@@ -506,6 +500,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             http: http.clone(),
             tokens: token.clone(),
             api_url: api_url.clone(),
+            libvirt_addr: None,
+            link: None,
         }
         .run(),
     );
@@ -516,6 +512,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             leadership: leadership.clone(),
             http: http.clone(),
             tokens: token.clone(),
+            link: None,
         }
         .run(),
     );

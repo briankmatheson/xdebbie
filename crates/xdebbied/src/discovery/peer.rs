@@ -50,10 +50,13 @@ impl PeerInfo {
     }
 }
 
-/// Peer table managing all discovered nodes
+/// Peer table managing all discovered nodes. Ordered by node id, so which
+/// peer [`PeerTable::current_leader`] names when two claim to lead (the
+/// moment a partition heals) is the same on every box and every run, not
+/// the hash order of one process.
 #[derive(Debug, Default)]
 pub struct PeerTable {
-    peers: std::collections::HashMap<Uuid, PeerInfo>,
+    peers: std::collections::BTreeMap<Uuid, PeerInfo>,
 }
 
 impl PeerTable {

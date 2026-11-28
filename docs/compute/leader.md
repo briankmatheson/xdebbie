@@ -150,8 +150,11 @@ What a leader may do is fenced instead (the *partition fence*):
   VMs say `host NAME unreachable` and nothing is started, stopped or
   provisioned there.
 - **It places nothing without a majority.** A Pending VM is placed only
-  while this leader has heard more than half of the boxes its store knows
-  of (one per `agent`, this box included) within `host_stale_secs`.
+  when the inventory pass just before (every `reconcile_interval_secs`)
+  reached more than half of the boxes its store knows of (one per
+  `agent`, this box included). Boxes heard earlier do not count: the
+  other side of a cut elects a leader of its own after 5 seconds. A VM
+  is placed only on a host that pass reached.
   Otherwise the VM stays Pending with `not placing: this leader has heard
   1 of the 2 boxes it knows of, not a majority (partition fence,
   xdebbie#64)`.
@@ -167,6 +170,85 @@ deleting its VMs).
 
 The [MAC fence](../network/mesh.md#the-mac-fence) keeps a copy of a VM
 started by mistake off the overlay, as a second line.
+
+## Testing churn
+
+Boxes falling off the mesh and coming back is the common case, so it is
+regressed in detail in `crates/xdebbied/src/churn_tests/`. Each simulated
+box runs the daemon's real parts: the discovery engine and election, the
+API, the reconciler, the dispatcher and agent, the mirror, the registrar
+and the MAC fence bookkeeping. They run on the simulated LAN
+(`discovery/sim.rs`) with a paused clock, over a fake libvirt that records
+what really runs where. Calls between boxes are carried in process and
+fail while the two cannot reach each other both ways.
+
+The events are: a box drops off (both ways, or only what it sends or only
+what it hears), the mesh splits in two or three, groups heal one at a
+time, a link flaps faster than the heartbeat, a link is slow, and a box
+OOM-thrashes (alive, but missing heartbeats in bursts). Daemons restart
+from their `state.json`, die, or power-cycle (their VMs stop, and the
+second-chance autostart runs), and the leader dies. The workload mixed in
+creates, starts, stops and deletes VMs, attaches and detaches volumes, and
+joins and removes boxes.
+
+The invariants (`invariants.rs`, each a named function) are checked every
+simulated second, after every event, and once everything is healed:
+
+- `no_twins`, `wrong_libvirt`: no VM runs twice, and no box runs another
+  box's VM on its own libvirt (xdebbie#64);
+- `drive_only_reached`: a box drives another box only while it leads and
+  after its own inventory call reached that box;
+- `placement_majority`, `placed_once`: only a leader connected to a
+  majority places a VM, and a VM is placed on one host only;
+- `addresses_stable`, `identity_kept`: IPs, MACs, names, hosts and box
+  records do not change across a drop and a rejoin;
+- `leader_converges`, `stores_converge`: one leader within 60 s of the
+  network being whole, and the same hosts, VMs and volumes in every store;
+- `stale_leader_won`: the one leader after a heal is not a box that led
+  without a majority while another box led with one;
+- `no_lost_records`, `deleted_stay_deleted`, `no_orphans`: what a leader
+  with a majority acknowledged (and kept a majority for 11 s after, two
+  mirror pulls) survives the heal, deletes stay done, and every running
+  domain has a record. Writes a minority leader acknowledged and the heal
+  dropped are counted, not failed (see *What it does not do yet*);
+- `fence_consistent`: each box's MAC fence lets its own VMs out and claims
+  no other box's VMs;
+- `volume_one_holder`: a volume has one holder (abe's claim, which the
+  simulated abe keeps as [fenced volumes](../storage/fenced-volumes.md)
+  takes it), and is connected only on that box;
+- `shares_consistent`: address shares (`specs/abe-storage-addr.md`)
+  never overlap, two boxes' views never disagree, a share never moves, and
+  shares are handed out or freed only by a leader with a majority. The
+  harness hands them out on join and frees them on box delete, as
+  enrolment and delete will once they are wired.
+
+`scenarios.rs` holds the real cases by name (`simply_oom_thrash_wins_elections`,
+`leader_cut_off_for_10_min`, `three_way_split_then_staggered_heal`,
+`box_restarts_mid_partition`, `flap_every_heartbeat_for_5_min`, and more).
+`regress.rs` holds the bugs the sweep found, each cut down to a short
+schedule. `sweep.rs` runs seeded random schedules on 3 to 7 boxes: by
+default 24 seeds of 100 steps, which fits CI's debug build in under a
+minute. Long sweeps want a release build (about 500 steps a second on 16
+threads against 75): 200 seeds of 300 steps take some 2 minutes, 2000
+some 20. A failure prints the seed, the step, the events before it and
+the line that replays it:
+
+```sh
+cargo test -p xdebbied churn_tests                 # scenarios + the CI sweep
+CHURN_SEEDS=2000 CHURN_STEPS=500 cargo test --release -p xdebbied churn_tests::sweep::churn_sweep -- --nocapture
+CHURN_FIRST=10000 CHURN_SEEDS=500 cargo test ...   # another range (nightly)
+CHURN_SEED=1234 CHURN_STEPS=300 cargo test -p xdebbied churn_tests::sweep::replay -- --ignored --nocapture
+CHURN_WATCH=vm-3 CHURN_SEED=1234 ...               # every box's record of one VM, each second
+XDEBBIE_SIM_TRACE=info CHURN_SEED=1234 ...         # every box's log, in simulated time
+```
+
+A seed always plays out the same way, and the first N steps of a seed are
+the same whatever `CHURN_STEPS` is, so a failure at step N replays with
+`CHURN_STEPS=N`. Bugs the current code is known to have are listed in
+`sweep.rs` (`KNOWN`), each with its issue (xdebbie #74, #75, #76) and
+the ignored regression test that shows it. A check that can tell a violation follows from one of them tags it.
+The sweep and the scenarios print the known hits on every run but fail
+only on the rest. `CHURN_STRICT=1` fails on those too.
 
 ## What it does not do yet
 

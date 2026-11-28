@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The partition fence's majority check counted the boxes this leader had
+  heard within `host_stale_secs` (60 s), so a leader cut off from the rest
+  kept placing Pending VMs for up to a minute after the other side had
+  elected a leader of its own and placed too. It now counts only the
+  boxes its latest inventory pass (the one just before scheduling)
+  reached, and places a VM only on a host that pass reached (a host heard
+  up to a minute ago could be cut off, and the VM sat Provisioning there).
+  Found by the churn tests
+  (`churn_tests::regress::cut_off_leader_places_nothing`).
+
 ### Added
 - The storage gate: with `[network] storage_cidr` set, xdebbied checks the
   kernel's route table (`ip -j -4 route show type blackhole`, any metric)
@@ -67,8 +78,30 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
     entries gathered by the box asked (box routes `POST
     /v1/agent/fenced[/retry]`). The settings token opens `/v1/fenced` and
     `/v1/fenced/retry` too, so a dashboard can show them and send the retry.
+- Churn regression tests (`crates/xdebbied/src/churn_tests/`): boxes
+  dropping off the mesh and coming back (cuts both ways and one way,
+  2- and 3-way splits, staggered heals, flapping links, slow links, the
+  OOM-thrashing box of 2026-11-28, daemon restarts and deaths, power
+  cycles, joins and removals) under VM and volume workload, with named
+  invariants checked after every step: hand-written scenarios, and a
+  seeded random sweep (24 seeds x 100 steps in CI; `CHURN_SEEDS`,
+  `CHURN_STEPS` for longer runs, `CHURN_SEED` to replay one).
+  docs/compute/leader.md, *Testing churn*. Fenced volumes (abe's claims)
+  and address shares are checked too (`volume_one_holder`,
+  `shares_consistent`, with shares.rs's own invariants). They found three
+  more bugs, each kept as an ignored regression test and listed in
+  `churn_tests/sweep.rs` (`KNOWN`), not fixed here: xdebbie #74 (a stale
+  leader wins the heal; from its stale view it can also hand out an
+  address share another box holds), #75 (failover within the mirror lag starts a
+  second copy), #76 (joins on both sides of a split).
 
 ### Changed
+- For exact replays in simulated time, and the same in the daemon: the
+  discovery loop takes due ticks in a fixed order (`biased`), not tokio's
+  random one; the peer table is ordered by node id, so when two peers both
+  claim to lead, a box that has not voted follows the same one every
+  time; the registrar's 60 s re-send and the volume attach backoff run on
+  tokio's clock.
 - abe's API port is 2 everywhere (abe's new `ABE_LISTEN` default, and what
   the deployed boxes already use). With `storage_cidr` set and no host
   `abe` URL, bootstrap's firewall now opens port 2 to the storage bridge

@@ -187,6 +187,19 @@ pub type AgentLink = Arc<
         + Sync,
 >;
 
+/// `(method, URL, JSON body) -> (HTTP status, body)`: what the mirror and
+/// the registrar send to the leader in the simulated cluster
+/// (churn_tests), in place of HTTP. `None` in the daemon.
+pub type HttpLink = Arc<
+    dyn Fn(
+            reqwest::Method,
+            String,
+            Vec<u8>,
+        ) -> futures::future::BoxFuture<'static, Result<(u16, Vec<u8>)>>
+        + Send
+        + Sync,
+>;
+
 /// Where one op for a host record goes.
 enum Target {
     /// Another box's daemon, at this API URL.
