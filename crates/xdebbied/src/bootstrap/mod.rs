@@ -15,6 +15,7 @@ pub mod firewall;
 pub mod join;
 pub mod libvirt_setup;
 pub mod takeover;
+pub mod template;
 pub mod tls_certs;
 pub mod token;
 
@@ -688,7 +689,7 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<()> {
             ),
         }
     } else {
-        let generated = config_gen::generate_config_for(
+        let generated = config_gen::template_for(
             &resources,
             &opts.libvirt_uri,
             created_subnet.as_deref(),
@@ -699,6 +700,7 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<()> {
             cluster_net.as_ref(),
             &reach.host,
             &upstream_dns,
+            config_gen::host_memory_mib(),
         );
         let content = if exists {
             let bak = config_gen::back_up(&opts.config_path)?;
@@ -717,11 +719,11 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<()> {
                 }
                 Err(e) => {
                     warn!("{e:#}; regenerated from scratch (previous file is in the backup)");
-                    generated
+                    generated.render()
                 }
             }
         } else {
-            generated
+            generated.render()
         };
         config_gen::write_config(&opts.config_path, &content)?;
     }

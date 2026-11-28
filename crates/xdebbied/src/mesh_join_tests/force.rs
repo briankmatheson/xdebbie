@@ -7,7 +7,7 @@ use std::net::Ipv4Addr;
 
 use super::support::{CLUSTER_NETWORK, CaBox, Joiner, approve_when_pending, cluster_status};
 use crate::bootstrap::{
-    config_gen::{generate_config_for, regenerate},
+    config_gen::{regenerate, template_for},
     join::{self, JoinOptions},
     libvirt_setup::{LibvirtResources, NetworkInfo},
 };
@@ -58,7 +58,7 @@ uri = "qemu:///system"
 cpu_overcommit = 3.0
 "#;
 
-fn template(box_id: u8, join: Option<&str>) -> String {
+fn template(box_id: u8, join: Option<&str>) -> crate::bootstrap::template::Template {
     let resources = LibvirtResources {
         networks: vec![NetworkInfo {
             name: "xdebbie".into(),
@@ -67,7 +67,7 @@ fn template(box_id: u8, join: Option<&str>) -> String {
         pools: vec![],
     };
     let cluster = cluster_status(CLUSTER_NETWORK);
-    generate_config_for(
+    template_for(
         &resources,
         "qemu:///system",
         None,
@@ -78,6 +78,7 @@ fn template(box_id: u8, join: Option<&str>) -> String {
         Some(&cluster),
         "joiner.example",
         &[],
+        None,
     )
 }
 

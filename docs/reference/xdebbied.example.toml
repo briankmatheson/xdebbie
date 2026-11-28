@@ -1,0 +1,254 @@
+# A full xdebbied.toml: box 5 of a cluster, joined to box0.example.org,
+# with abe disks, an LVM thin pool, discovery on and a failure domain of
+# its own. It is a real box's file in the generated layout, with the
+# names and addresses replaced; see docs/reference/configuration.md.
+#
+# Made from the template and that box's old file by the test
+# the_example_is_a_real_box_in_the_template (bootstrap/config_gen.rs).
+# After changing the template, run it with XDEBBIE_BLESS=1 to rewrite
+# this file.
+#
+# xdebbied configuration, written by `xdebbied bootstrap`.
+#
+# Every key is described in docs/reference/configuration.md, and
+# docs/reference/xdebbied.example.toml is a whole file from a working
+# box. A line that starts with `# key =` is not set: it shows the
+# default, or an example for a key that is unset by default. Remove
+# the `# ` to set it. Unknown keys are errors: a typo stops the daemon.
+#
+# `xdebbied bootstrap --force` writes this file again, keeps the old
+# one as xdebbied.toml.bak-TIMESTAMP and carries your settings over.
+# A kept value that differs from the new default says so above it.
+
+# --- Identity and API -----------------------------------------------
+# Where the API listens, how other boxes reach it, and the files that
+# secure it (docs/compute/security.md). 0.0.0.0 listens on every
+# address.
+listen = "0.0.0.0:23443"
+# The URL other boxes and xdctl use for this box: the FQDN, or this
+# box's address when the name does not resolve.
+advertise_url = "https://192.0.2.25:23443"
+# Hosts, VMs and volumes; the API's saved files sit beside it.
+state_file = "/var/lib/xdebbie/state.json"
+# Bearer tokens. The cluster token opens everything; each of the
+# others opens one endpoint only. Unset token_file: no auth (lab only).
+token_file = "/etc/xdebbie/token"
+# settings_token_file = "/etc/xdebbie/settings-token"  # /v1/settings only
+# enroll_token_file = "/etc/xdebbie/enroll-token"  # xdj enrolments only
+# schedule_token_file = "/etc/xdebbie/schedule-token"  # POST /v1/schedule only
+# HTTPS: bootstrap makes this certificate from the cluster CA. Remove
+# both lines for plain HTTP (not on a LAN).
+tls_cert = "/etc/xdebbie/api-cert.pem"
+tls_key = "/etc/xdebbie/api-key.pem"
+# The cluster CA. Its key exists only on the box bootstrapped first,
+# which signs enrolments; peers/ holds other CAs to trust.
+# ca_file = "/etc/xdebbie/api-ca.pem"
+# ca_key = "/etc/xdebbie/api-ca-key.pem"
+# peer_ca_dir = "/etc/xdebbie/peers"
+# On a box that joined: the box holding the CA key, set by
+# `bootstrap --join`. Enrolments and `xdctl approve` sent here are
+# forwarded to it. Unset on the first box.
+ca_url = "https://box0.example.org:23443"
+
+# --- Cluster --------------------------------------------------------
+# Discovery and leader election (docs/network/discovery.md and
+# docs/compute/leader.md). Off: this box leads alone and decides only
+# about the requests sent to it. On: boxes on one LAN elect a leader,
+# which schedules and reconciles; the others forward to it.
+#
+# WARNING: there is no fence yet. A box that stops hearing the
+# leader (a lost link, or a box so short of memory it misses
+# heartbeats) leads alone within about 15 seconds, and two leaders
+# can start the same VMs. Two boxes have no majority to prevent it
+# (xdebbie issue #64). Turn it on only where the boxes share a
+# reliable LAN and have memory to spare.
+#
+# PUT /v1/settings switches it at runtime and saves settings.json,
+# which beats this line while api_overrides_configfile = true.
+enable_discovery = true
+multicast_addr = "239.0.0.42:23442"  # group:port, TTL 1
+# Hear unsigned discovery from daemons older than signing: only
+# while a rolling upgrade is under way.
+# discovery_accept_unsigned = false
+# Placement (docs/compute/scheduling.md): "spread" puts a VM on the
+# emptiest host, "pack" on the fullest.
+policy = "spread"
+reconcile_interval_secs = 5         # seconds between passes
+host_stale_secs = 60                # unheard this long: no new VMs
+# Three API calls save what they set beside state_file: settings.json
+# (PUT /v1/settings: enable_discovery, [network] mesh_routed),
+# mesh.json (PUT /v1/mesh: all of [mesh]) and client-config.json
+# (PUT /v1/client-config: [clients]). true: those files beat this one
+# at every start. false: this file wins at start, and an API change
+# lasts until the next start. Either way the start logs every value
+# the two disagree on, and `xdctl config sources` lists them
+# (docs/reference/settings-sources.md).
+# api_overrides_configfile = true
+
+# --- Storage --------------------------------------------------------
+# Local VM disks (docs/storage/local.md). Unset: qcow2 files in the
+# [[hosts]] storage_pool. Set both for LVM thin volumes. abe disks
+# are set per host: [[hosts]] abe (docs/storage/abe.md).
+volume_group = "abe"                # an LVM volume group
+thin_pool = "abe"                   # a thin pool in it
+
+# --- Tools ----------------------------------------------------------
+# Programs xdebbied runs, found on PATH.
+# virsh = "virsh"
+# nvme = "nvme"                     # abe disks
+# qemu_img = "qemu-img"             # abe disks
+# nvme_sys = "/sys/class/nvme"      # abe disks
+# Builds each VM's NoCloud seed ISO; {out} {user} {meta} {net} and
+# {vendor} become file paths.
+# seed_command = [
+#     "cloud-localds", "--network-config={net}", "--vendor-data={vendor}",
+#     "{out}", "{user}", "{meta}",
+# ]
+
+# --- [network]: overlay addresses and DHCP -------------------------
+# docs/network/addresses-and-dhcp.md. The scheduler gives every VM an
+# address when it is created (`xdctl vm ls` shows it before the first
+# boot), and the DHCP responder on the bridge answers only for those
+# MACs. One /16 for the cluster, one /24 per box: every box has the
+# same `cidr`; box N's bridge is <cidr>.N.1 and its VMs get .N.2-.N.254.
+# Without this table VMs get no address from xdebbie.
+# Copied from the cluster at join time (`xdebbied bootstrap --join`): the
+# same overlay as every other box; box 5 owns its /24 of it.
+[network]
+cidr = "10.23.0.0/16"
+gateway = "10.23.5.1"               # box 5's bridge
+dns = ["10.23.0.1"]                 # the VMs' resolver
+# upstream_dns = []                 # VM DNS to the gateway goes here
+pool_start = "10.23.5.2"
+pool_end = "10.23.5.254"
+# Addresses never given to a VM; a zone's A records too (read every
+# minute by zone transfer from `server`).
+reserved = [
+    "10.23.0.2", "10.23.0.9", "10.23.0.11", "10.23.0.12", "10.23.0.13",
+    "10.23.0.14", "10.23.0.15", "10.23.0.50", "10.23.0.200", "10.23.0.201",
+    "10.23.0.202", "10.23.0.240", "10.23.0.241", "10.23.0.242", "10.23.0.243",
+    "10.23.0.244", "10.23.0.245", "10.23.0.246", "10.23.0.247", "10.23.0.248",
+    "10.23.0.249", "10.23.0.250",
+]
+# reserve_from_dns = [{ zone = "mesh.example.org", server = "10.23.0.1" }]
+domain = "mesh.example.org"         # DHCP option 15
+ntp = ["10.23.0.247"]               # option 42: the VMs' NTP servers
+bridge = "virbr-xdebbie"
+lease_secs = 86400
+# dhcp = true                       # false: allocate, answer no DHCP
+# mesh_routed = false               # true: xdj without Geneve reaches VMs
+# storage_cidr = "10.24.0.0/16"     # for [[hosts]] storage_bridge
+# true answers DHCP only while this box leads; leave false while each
+# box keeps its own store (docs/compute/leader.md).
+# leader_only = false
+
+# --- [mesh]: the Geneve overlay between boxes ----------------------
+# docs/network/mesh.md. One Geneve tunnel per peer joins the overlay
+# bridge, over a WireGuard underlay xdebbied manages. With no peers it
+# still sets the bridge MTU, installs the xdebbie_mesh nftables table
+# and brings up WireGuard, so another box can enrol this one. Without
+# this table the mesh is on with these defaults; `enabled = false`
+# turns it off.
+#
+# `xdctl mesh ...` changes it at runtime and saves mesh.json, which
+# beats the whole table while api_overrides_configfile = true:
+# `xdctl mesh ls` says where the running values came from.
+[mesh]
+enabled = true
+box = 5                             # this box's id (0-253), from enrolment
+bridge = "virbr-xdebbie"
+vni = 23                            # the same on every box
+dstport = 6081                      # Geneve's UDP port
+underlay = "wg-flock"               # the interface peers are reached by
+allow_plain_underlay = false        # true: you bring it, not WireGuard
+mtu = "auto"                        # or a number >= 1280 (underlay - 50)
+fdb = "derived"                     # static 52:54:00:23:<box>:xx, or "learn"
+firewall = true                     # drop Geneve arriving off the underlay
+# Peer probes: every interval, down or up after that many in a row.
+# probe_interval_ms = 1000
+# probe_timeout_ms = 800
+# probe_down_after = 3
+# probe_up_after = 3
+# Routes that drop traffic to the mesh networks when their link goes
+# away, instead of sending it out the default route; [] = none
+# (docs/network/routes-and-firewall.md).
+# blackholes = ["10.22.0.0/16", "10.23.0.0/16", "10.24.0.0/16"]
+
+# The WireGuard underlay: `underlay` addressed 10.22.<box>.1/16, keyed
+# from wg.key beside state_file, one WireGuard peer per mesh peer.
+# `xdctl mesh wg` prints this box's public key.
+[mesh.wireguard]
+listen_port = 51820
+mtu = 1420
+keepalive = 25                      # seconds; 0 = off
+# address = "10.22.5.1"             # default: 10.22.<box>.1
+# prefix = 16
+
+# One [[mesh.peers]] per other box. Enrolment and `xdctl mesh peer`
+# add them through the API (mesh.json), so this file rarely lists any.
+# [[mesh.peers]]
+# box = 1
+# pubkey = "PEER_PUBLIC_KEY"        # `xdctl mesh wg` on that box
+# endpoint = "box1.example.org:51820"  # omit for a peer behind NAT
+# remote = "10.22.1.1"              # default: 10.22.<box>.1
+# probe = "10.23.1.1"               # default: 10.23.<box>.1
+
+# xdj clients: laptops and servers on WireGuard only, no Geneve
+# (docs/network/clients.md). `xdctl mesh client` adds them.
+# [[mesh.clients]]
+# box = 200                         # 1-254, unique in the cluster
+# pubkey = "CLIENT_PUBLIC_KEY"
+# name = "laptop"
+# endpoint = "laptop.example.org:51820"  # usually unset
+
+# --- [clients]: what this box tells its xdj clients ----------------
+# docs/network/clients.md. Anyone may read it (GET /v1/client-config):
+# put nothing secret here. PUT /v1/client-config saves
+# client-config.json, which beats this table while
+# api_overrides_configfile = true.
+# [clients]
+# search = ["mesh.example.org", "example.org"]
+# welcome = "gitea: gitea.mesh.example.org"  # printed by xdj
+
+# One [[clients.dns]] per zone, with its resolver.
+# [[clients.dns]]
+# zone = "mesh.example.org"
+# server = "10.23.0.11"
+
+# --- [[hosts]]: the hypervisor this daemon registers ---------------
+# One entry: this box. Every box registers its own with the leader;
+# never list another box here. The daemon fills in agent, capacity,
+# abe_capacity and last_seen itself.
+[[hosts]]
+name = "box5.example.org"
+uri = "qemu:///system"
+# A rack, PDU or room. Cluster API spreads control planes across
+# failure domains: give each box its own unless two share power.
+failure_domain = "box5"
+control_plane_eligible = true
+# labels = { rack = "r1" }          # for a VM's placement.requiredLabels
+storage_pool = "xdebbie"            # libvirt pool: qcow2 disks, seeds
+bridge = "virbr-xdebbie"            # the bridge VMs attach to
+# storage_bridge = "virbr-abe"      # needs [network] storage_cidr
+# Capacity (docs/compute/scheduling.md). A VM counts against its host
+# from creation to deletion, running or not:
+#   allocatable = (physical - reserved) x overcommit
+cpu_overcommit = 1.0                # vCPUs per CPU thread
+reserved_cpus = 2
+# WARNING: keep mem_overcommit at 1.0. Above it, VMs can be promised
+# more memory than the box has; when they use it the kernel's OOM
+# killer kills whole VMs. reserved_memory_mib is what the host keeps
+# for its kernel, libvirt, xdebbied, abe and page cache: bootstrap
+# writes the larger of 2048 and 15% of this box's memory. Raise it if
+# the box runs anything else. (xdebbie issue #64: a 15 GiB box that
+# ran more VMs than it had memory for lost all of them to the OOM
+# killer.)
+mem_overcommit = 1.0
+reserved_memory_mib = 2048
+# abe disks (docs/storage/abe.md): this host's abe API, on the
+# underlay. abe listens on port 443 unless ABE_LISTEN says otherwise.
+abe = "https://10.22.5.1:443"
+# abe_overcommit = 1.0              # thin pools: promised / pool size
+# abe_max_data_percent = 85.0       # no new abe disks above
+# abe_max_metadata_percent = 80.0
+# cordoned = false                  # `xdctl host cordon` sets it
