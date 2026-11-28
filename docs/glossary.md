@@ -320,6 +320,9 @@ conditions, and the agent operations.
 - **storage** (`local`, `abe`): where a VM's disks live. [Storage](storage/README.md)
 - **storage bridge** (`virbr-abe`): an optional isolated bridge for abe
   traffic. [The storage bridge](storage/abe.md#the-storage-bridge)
+- **storage gate**: the check that keeps storage addressing off until the
+  kernel has a blackhole route over `storage_cidr`; `storage` in
+  `GET /v1/network`. [The storage gate](network/routes-and-firewall.md#the-storage-gate)
 
 ## T
 

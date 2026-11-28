@@ -7,6 +7,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- The storage gate: with `[network] storage_cidr` set, xdebbied checks the
+  kernel's route table (`ip -j -4 route show type blackhole`, any metric)
+  at start and every 30 s for a blackhole route over the whole storage
+  network, logs at ERROR while there is none, and shows it as `storage`
+  in `GET /v1/network`. Storage addressing (abe's 10.24 address, its DNS
+  name, its listen list) is built on top of it and stays off while it is
+  closed. Nothing else changes yet.
+- The groundwork for abe on the storage network
+  (`specs/abe-storage-addr.md`): a box's storage address is its block's
+  first, `10.24.<box>.1`, from its leader-assigned box id; its name is
+  `<host>.<storage zone>`; abe listens on `10.222.222.0:2,10.24.<box>.1:2`;
+  and a small authoritative responder for the storage zone that answers
+  queries and transfers only from `storage_cidr`. Tested, not wired yet.
+
 ### Changed
 - abe's API port is 2 everywhere (abe's new `ABE_LISTEN` default, and what
   the deployed boxes already use). With `storage_cidr` set and no host

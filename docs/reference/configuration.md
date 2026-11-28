@@ -94,7 +94,7 @@ See [Addresses and DHCP](../network/addresses-and-dhcp.md).
 | `reserve_from_dns` | array of `{ zone, server }` | `[]` | Zones whose A records inside `cidr` are reserved too. `server` is an IP address (optionally `IP:PORT`) that allows zone transfers. Refreshed every minute. |
 | `upstream_dns` | array of IPv4 | `[]` | Where VM DNS queries to the gateway are forwarded (DNAT to the first entry). Bootstrap writes the first box's resolver; joining boxes copy it. Empty: VMs have no DNS. |
 | `mesh_routed` | boolean | `false` | Let routed mesh peers (xdj without Geneve) open connections to this box's VMs. `PUT /v1/settings` changes it at runtime. |
-| `storage_cidr` | CIDR | unset | The storage network for `[[hosts]] storage_bridge`, for example `10.24.0.0/16`. Same prefix length as `cidr`. |
+| `storage_cidr` | CIDR | unset | The storage network for `[[hosts]] storage_bridge`, for example `10.24.0.0/16`. Same prefix length as `cidr`. Storage addressing waits for a blackhole route over it in the kernel ([the storage gate](../network/routes-and-firewall.md#the-storage-gate)). |
 | `dhcp` | boolean | `true` | Run the DHCP responder. `false` allocates addresses only. |
 | `bridge` | string | the mesh bridge, else the first host's bridge | Bridge the responder listens on. |
 | `lease_secs` | integer | `86400` | Lease time offered. Renewals are no-ops, so long is fine. |
