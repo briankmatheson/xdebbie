@@ -203,7 +203,7 @@ mod tests {
 
     fn host(uri: &str) -> Host {
         serde_json::from_value(
-            serde_json::json!({"name": "box0", "uri": uri, "abe": "https://10.22.0.1:443"}),
+            serde_json::json!({"name": "box0", "uri": uri, "abe": "https://10.22.0.1:2"}),
         )
         .unwrap()
     }
@@ -213,7 +213,7 @@ mod tests {
         let h = remote_view(&host("qemu:///system"), "https://box0:23443", "10.23.0.1");
         assert_eq!(h.uri, "qemu+tls://10.23.0.1/system");
         assert_eq!(h.agent.as_deref(), Some("https://box0:23443"));
-        assert_eq!(h.abe.as_deref(), Some("https://10.22.0.1:443"));
+        assert_eq!(h.abe.as_deref(), Some("https://10.22.0.1:2"));
         assert!(h.capacity.is_none() && h.last_seen.is_none());
     }
 

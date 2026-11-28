@@ -51,11 +51,14 @@ comment starting `xdebbie`.
 | 16514 | TCP | the underlay and the bridge | libvirt TLS. The leader reaches each box's libvirtd here. |
 | 67 | UDP | the bridge only | The DHCP responder. |
 | 23000-23999 | TCP | the storage bridge only | ABE NVMe/TCP exports, when `storage_cidr` is set. |
-| 443 (or the `abe` URL's port) | TCP | the storage bridge only | ABE's API, when `storage_cidr` is set. |
+| 2 (or the `abe` URL's port) | TCP | the storage bridge only | ABE's API, when `storage_cidr` is set. |
 | 49152-49215 | TCP | other hosts | libvirt's live-migration data. Not opened by bootstrap. |
 
 ABE's own ports on the underlay are opened when ABE is set up; see
-[abe-backed disks](../storage/abe.md#set-up-abe-on-a-host).
+[abe-backed disks](../storage/abe.md#set-up-abe-on-a-host). abe's default
+listen address, `10.222.222.0:2`, is on the box's loopback (abe adds it
+to `lo`) and serves only the box itself, so no rule opens it; other boxes
+use the address in the host's `abe` URL.
 
 ## Interfaces and addresses
 

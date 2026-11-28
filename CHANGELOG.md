@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- abe's API port is 2 everywhere (abe's new `ABE_LISTEN` default, and what
+  the deployed boxes already use). With `storage_cidr` set and no host
+  `abe` URL, bootstrap's firewall now opens port 2 to the storage bridge
+  (was 443). The generated config's `abe` example and its help text, the
+  example config, the docs (files and ports, API, configuration, abe
+  disks) and the test fixtures say `https://10.22.X.1:2`. The example
+  config test no longer rewrites the real file's `:2` to `:443`. An `abe`
+  URL with an explicit port is used as before. abe's own default listen
+  address, `10.222.222.0:2` on the loopback, is local to the box and
+  needs no firewall rule; the abe docs set
+  `ABE_LISTEN=10.222.222.0:2,10.22.X.1:2` so other boxes still reach it.
+
 ## [0.24.0] - 2026-11-28
 
 ### Changed
