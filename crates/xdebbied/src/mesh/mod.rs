@@ -23,7 +23,8 @@
 //!
 //! A link is mesh-owned only if its name is `gnv-b<P>` **and** its ifalias
 //! is `xdebbie-mesh/v1`. Nothing else is ever modified or deleted. The only
-//! nftables object touched is `table inet xdebbie_mesh`.
+//! nftables objects touched are `table inet xdebbie_mesh` and the MAC
+//! fence, `table bridge xdebbie_fence` (fence.rs).
 //!
 //! # WireGuard underlay (0.5.0)
 //!
@@ -40,6 +41,7 @@
 //! `status.peers` or Ready/Degraded. They show in `status.wireguard.peers`
 //! with `client: true`.
 
+pub mod fence;
 pub mod firewall;
 pub mod kernel;
 pub mod metrics;
@@ -174,6 +176,12 @@ pub struct MeshManager {
     /// that drops `wireguard` (or a DELETE) can still clean it up.
     last_wg_dev: StdMutex<Option<String>>,
     tap_owners: StdMutex<HashMap<String, String>>,
+    /// The MAC fence's inputs (fence.rs): who owns which VM, from the
+    /// store (`None` until the daemon first says, and then no table is
+    /// installed), and what the leader said to expect, with when.
+    fence_own: StdMutex<Option<fence::Ownership>>,
+    fence_expected: StdMutex<BTreeMap<String, (fence::Expect, tokio::time::Instant)>>,
+    last_fence: StdMutex<Option<String>>,
     pub overlay: Arc<Overlay>,
     /// Set by tests to skip spawning ICMP probers.
     probes_enabled: bool,
@@ -266,6 +274,9 @@ impl MeshManager {
             last_nft: StdMutex::new(last_nft),
             last_wg_dev: StdMutex::new(None),
             tap_owners: StdMutex::new(HashMap::new()),
+            fence_own: StdMutex::new(None),
+            fence_expected: StdMutex::new(BTreeMap::new()),
+            last_fence: StdMutex::new(None),
             overlay: Arc::new(Overlay::default()),
             probes_enabled: true,
             api_overrides,
@@ -401,6 +412,98 @@ impl MeshManager {
         *self.tap_owners.lock().unwrap() = map;
     }
 
+    /// Who owns which VM MAC, from this box's store. Expectations the
+    /// store now confirms, or that are older than `fence::EXPECT_TTL`, go.
+    /// A change is applied on the next pass, which this starts.
+    pub fn set_fence_ownership(&self, own: fence::Ownership) {
+        let changed = {
+            let mut exp = self.fence_expected.lock().unwrap();
+            let before = exp.len();
+            exp.retain(|mac, (why, at)| {
+                !why.settled(mac, &own) && at.elapsed() <= fence::EXPECT_TTL
+            });
+            let mut cur = self.fence_own.lock().unwrap();
+            let changed = cur.as_ref() != Some(&own) || exp.len() != before;
+            *cur = Some(own);
+            changed
+        };
+        if changed {
+            self.trigger();
+        }
+    }
+
+    /// The leader says a VM with this MAC is about to start or arrive here,
+    /// or to leave: let it through the fence until the store agrees.
+    pub fn fence_expect(&self, mac: &str, why: fence::Expect) {
+        self.fence_expected
+            .lock()
+            .unwrap()
+            .insert(mac.to_ascii_lowercase(), (why, tokio::time::Instant::now()));
+        info!(%mac, ?why, "mesh fence: expecting a VM");
+        self.trigger();
+    }
+
+    /// The fence table as it should be now, if any.
+    fn fence_wanted(&self, spec: &MeshSpec) -> Option<String> {
+        let own = self.fence_own.lock().unwrap().clone()?;
+        let expected: fence::Expected = self
+            .fence_expected
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (_, at))| at.elapsed() <= fence::EXPECT_TTL)
+            .map(|(m, (w, _))| (m.clone(), *w))
+            .collect();
+        fence::render(spec, &own, &expected)
+    }
+
+    /// Step 9c: install, replace or remove `table bridge xdebbie_fence`.
+    fn sync_fence(&self, spec: Option<&MeshSpec>) -> bool {
+        let wanted = spec.and_then(|s| self.fence_wanted(s));
+        let mut last = self.last_fence.lock().unwrap();
+        match wanted {
+            Some(t) => {
+                if last.as_deref() == Some(t.as_str()) && self.ops.nft_fence_exists() {
+                    return true;
+                }
+                match self.ops.nft_replace_fence(&t) {
+                    Ok(()) => {
+                        if last.is_none() {
+                            info!("mesh: applied the MAC fence ({})", fence::FENCE_TABLE);
+                        }
+                        *last = Some(t);
+                        true
+                    }
+                    Err(e) => {
+                        warn!("mesh: applying the MAC fence failed: {e:#}");
+                        false
+                    }
+                }
+            }
+            None => {
+                if last.is_none() && !self.ops.nft_fence_exists() {
+                    return true;
+                }
+                match self.ops.nft_delete_fence() {
+                    Ok(()) => {
+                        *last = None;
+                        true
+                    }
+                    Err(e) => {
+                        warn!("mesh: deleting the MAC fence failed: {e:#}");
+                        false
+                    }
+                }
+            }
+        }
+    }
+
+    /// The fence table last applied (tests, and `xdctl mesh` some day).
+    #[cfg(test)]
+    pub fn fence_applied(&self) -> Option<String> {
+        self.last_fence.lock().unwrap().clone()
+    }
+
     /// Bridge ports (non-mesh) whose MTU differs from the mesh MTU.
     pub async fn mismatched_ports(&self) -> Vec<String> {
         self.status.read().await.vms_mtu_mismatch.clone()
@@ -523,6 +626,7 @@ impl MeshManager {
             ok = false;
         }
         ok &= self.sync_routes(&[]);
+        ok &= self.sync_fence(None);
         *self.last_nft.lock().unwrap() = None;
         let _ = std::fs::remove_file(self.state_dir.join(NFT_FILE));
         self.stop_all_probers();
@@ -1004,6 +1108,11 @@ impl MeshManager {
             all_ok = false;
         }
 
+        // 9c. the MAC fence (fence.rs)
+        if !self.sync_fence(Some(spec)) {
+            all_ok = false;
+        }
+
         // 10. bridge checks. STP is forced off by the plan; the condition
         // only stays set if that action failed.
         let stp_was_on = matches!(&bridge_link.kind, kernel::LinkKind::Bridge(b) if b.stp_enabled);
@@ -1423,6 +1532,65 @@ mod tests {
                 .collect(),
             ..Default::default()
         }
+    }
+
+    /// The MAC fence: no table until the store has said who owns what,
+    /// then one that follows it; an expectation lasts until the store
+    /// agrees; `fence = "off"` and teardown remove the table.
+    #[tokio::test]
+    async fn the_mac_fence_follows_the_store_and_expectations() {
+        use fence::{Expect, Ownership};
+        let f = fake();
+        let dir = tempfile::tempdir().unwrap();
+        let m = MeshManager::new_for_test(f.clone(), dir.path().into(), Some(&cfg())).unwrap();
+        m.put(spec(2), None).await.ok().unwrap();
+        assert!(f.snapshot().fence_table.is_none(), "nothing known yet");
+
+        let mine = |macs: &[&str]| Ownership {
+            here: macs.iter().map(|m| m.to_string()).collect(),
+            ..Default::default()
+        };
+        m.set_fence_ownership(mine(&["52:54:00:aa:01:00"]));
+        m.reconcile_once(false).await;
+        let t = f.snapshot().fence_table.unwrap();
+        assert!(t.contains("elements = { 52:54:00:aa:01:00 }"), "{t}");
+        assert!(
+            t.contains("log prefix") && !t.contains("@local_ok counter drop"),
+            "{t}"
+        );
+        assert_eq!(m.fence_applied().as_deref(), Some(t.as_str()));
+
+        // Told to expect a VM: it passes both rules at once...
+        m.fence_expect("52:54:00:BB:02:00", Expect::Arriving);
+        m.reconcile_once(false).await;
+        let t = f.snapshot().fence_table.unwrap();
+        let local_ok = t.split("set tunnel_deny").next().unwrap();
+        assert!(local_ok.contains("52:54:00:bb:02:00"), "{t}");
+        // ...and stays until the store puts it here.
+        m.set_fence_ownership(mine(&["52:54:00:aa:01:00"]));
+        assert!(
+            m.fence_expected
+                .lock()
+                .unwrap()
+                .contains_key("52:54:00:bb:02:00")
+        );
+        m.set_fence_ownership(mine(&["52:54:00:aa:01:00", "52:54:00:bb:02:00"]));
+        assert!(m.fence_expected.lock().unwrap().is_empty());
+        m.reconcile_once(false).await;
+        let t = f.snapshot().fence_table.unwrap();
+        assert!(
+            t.contains("set tunnel_deny {\n    type ether_addr\n    elements = { 52:54:00:aa:01:00, 52:54:00:bb:02:00 }"),
+            "{t}"
+        );
+
+        let mut off = spec(2);
+        off.fence = fence::FenceMode::Off;
+        m.put(off, None).await.ok().unwrap();
+        assert!(f.snapshot().fence_table.is_none());
+        m.put(spec(2), None).await.ok().unwrap();
+        assert!(f.snapshot().fence_table.is_some());
+        m.delete().await.unwrap();
+        assert!(f.snapshot().fence_table.is_none(), "teardown removes it");
     }
 
     #[tokio::test]

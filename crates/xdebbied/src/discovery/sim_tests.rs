@@ -954,3 +954,479 @@ async fn multicast_two_engines_elect_one_leader() {
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
 }
+
+// ---------- two boxes cut in two: who drives which VMs (xdebbie#64) ----------
+//
+// Real engines elect; on each box a real reconciler drives a real
+// dispatcher, whose agent calls are carried in process to the other box's
+// real agent router, and fail while the simulated link is cut. Under
+// both, a fake libvirt per box: which domains are defined and running.
+
+mod partition {
+    use std::{
+        collections::{BTreeMap, BTreeSet},
+        sync::{Arc, Mutex},
+        time::Duration,
+    };
+
+    use anyhow::{Result, bail};
+    use tower::ServiceExt;
+    use uuid::Uuid;
+    use xdebbie_core::{Address, Capacity, Host, Vm, VmPhase};
+
+    use super::super::sim::{Lan, SimBox, Spec, run_for, secs, settle};
+    use crate::{
+        agent::{AgentApi, AgentLink, Dispatch},
+        config::Config,
+        libvirt::{DomState, Hypervisor},
+        reconcile::Reconciler,
+        store::Store,
+    };
+
+    /// Every box's libvirt, and every start: (when, box, domain).
+    #[derive(Default)]
+    struct World {
+        defined: BTreeMap<String, BTreeSet<String>>,
+        running: BTreeMap<String, BTreeSet<String>>,
+        starts: Vec<(Duration, String, String)>,
+    }
+
+    impl World {
+        fn run(&mut self, on: &str, vm: &str) {
+            for m in [&mut self.defined, &mut self.running] {
+                m.entry(on.into()).or_default().insert(vm.into());
+            }
+        }
+        /// Domains running on more than one box.
+        fn twins(&self) -> Vec<String> {
+            let mut seen = BTreeMap::<&str, usize>::new();
+            for doms in self.running.values() {
+                for d in doms {
+                    *seen.entry(d).or_default() += 1;
+                }
+            }
+            seen.into_iter()
+                .filter(|(_, n)| *n > 1)
+                .map(|(d, _)| d.to_string())
+                .collect()
+        }
+    }
+
+    /// One box's own libvirt: whatever host it is handed, it acts here,
+    /// as `qemu:///system` does.
+    #[derive(Clone)]
+    struct Libvirt {
+        me: String,
+        world: Arc<Mutex<World>>,
+        lan: Lan,
+    }
+
+    impl Libvirt {
+        fn has(&self, which: fn(&World) -> &BTreeMap<String, BTreeSet<String>>, vm: &Vm) -> bool {
+            let w = self.world.lock().unwrap();
+            which(&w)
+                .get(&self.me)
+                .is_some_and(|d| d.contains(&vm.spec.name))
+        }
+    }
+
+    impl Hypervisor for Libvirt {
+        async fn inventory(&self, _: &Host) -> Result<Capacity> {
+            Ok(Capacity {
+                cpus: 16,
+                memory_mib: 65536,
+                disk_free_gib: 500,
+            })
+        }
+        async fn state(&self, _: &Host, vm: &Vm) -> Result<Option<DomState>> {
+            Ok(if self.has(|w| &w.running, vm) {
+                Some(DomState::Running)
+            } else if self.has(|w| &w.defined, vm) {
+                Some(DomState::Off)
+            } else {
+                None
+            })
+        }
+        async fn provision(&self, _: &Host, vm: &Vm) -> Result<()> {
+            let mut w = self.world.lock().unwrap();
+            w.defined
+                .entry(self.me.clone())
+                .or_default()
+                .insert(vm.spec.name.clone());
+            Ok(())
+        }
+        async fn start(&self, _: &Host, vm: &Vm) -> Result<()> {
+            let mut w = self.world.lock().unwrap();
+            w.running
+                .entry(self.me.clone())
+                .or_default()
+                .insert(vm.spec.name.clone());
+            let at = self.lan.now();
+            w.starts.push((at, self.me.clone(), vm.spec.name.clone()));
+            Ok(())
+        }
+        async fn shutdown(&self, _: &Host, vm: &Vm, _: bool) -> Result<()> {
+            let mut w = self.world.lock().unwrap();
+            if let Some(d) = w.running.get_mut(&self.me) {
+                d.remove(&vm.spec.name);
+            }
+            Ok(())
+        }
+        async fn reboot(&self, _: &Host, _: &Vm) -> Result<()> {
+            Ok(())
+        }
+        async fn destroy(&self, _: &Host, vm: &Vm) -> Result<()> {
+            let mut g = self.world.lock().unwrap();
+            let w = &mut *g;
+            for m in [&mut w.defined, &mut w.running] {
+                if let Some(d) = m.get_mut(&self.me) {
+                    d.remove(&vm.spec.name);
+                }
+            }
+            Ok(())
+        }
+        async fn addresses(&self, _: &Host, _: &Vm) -> Result<Vec<Address>> {
+            Ok(vec![])
+        }
+        async fn tap_owners(&self, _: &Host) -> Result<std::collections::HashMap<String, String>> {
+            Ok(Default::default())
+        }
+        async fn migrate(&self, _: &Host, _: &Host, _: &Vm) -> Result<()> {
+            bail!("not in this simulation")
+        }
+    }
+
+    fn box_cfg(name: &str) -> Config {
+        toml::from_str(&format!(
+            "state_file = 'unused'\n[[hosts]]\nname = '{name}'\nuri = 'qemu:///system'"
+        ))
+        .unwrap()
+    }
+
+    /// A host record as the registrar publishes it.
+    fn record(b: &SimBox) -> Host {
+        let mut h: Host = serde_json::from_value(serde_json::json!({
+            "name": b.name, "uri": format!("qemu+tls://{}.sim/system", b.name)
+        }))
+        .unwrap();
+        h.agent = Some(b.api_url.clone());
+        h
+    }
+
+    fn vm(name: &str, on: Option<&str>) -> Vm {
+        serde_json::from_value(serde_json::json!({
+            "id": Uuid::new_v4(),
+            "spec": {"name": name, "image": "debian-13", "vcpus": 1, "memoryMib": 512, "diskGib": 10},
+            "phase": if on.is_some() { "Running" } else { "Pending" },
+            "power": "On",
+            "host": on,
+            "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    struct Node {
+        rec: Reconciler<Dispatch<Libvirt>>,
+        leading: Option<bool>,
+        _dir: tempfile::TempDir,
+    }
+
+    /// One reconciler per box, each with its own store holding `hosts`
+    /// and `vms` (as a follower's mirror would have them), its dispatcher
+    /// linked to every other box's agent through the LAN.
+    async fn cluster(
+        lan: &Lan,
+        boxes: &[&SimBox],
+        world: &Arc<Mutex<World>>,
+        hosts: impl Fn(&SimBox) -> Vec<Host>,
+        vms: &[Vm],
+    ) -> Vec<Node> {
+        let agents: Vec<(String, usize, axum::Router)> = boxes
+            .iter()
+            .map(|b| {
+                let hv = Libvirt {
+                    me: b.name.clone(),
+                    world: world.clone(),
+                    lan: lan.clone(),
+                };
+                let r = crate::agent::router(AgentApi {
+                    hv: Arc::new(hv),
+                    cfg: Arc::new(box_cfg(&b.name)),
+                    fence: None,
+                });
+                (b.api_url.clone(), b.idx, r)
+            })
+            .collect();
+        let agents = Arc::new(agents);
+        let mut out = vec![];
+        for b in boxes {
+            let (lan2, agents, me) = (lan.clone(), agents.clone(), b.idx);
+            let link: AgentLink = Arc::new(move |url: String, op: String, body: Vec<u8>| {
+                let (lan, agents) = (lan2.clone(), agents.clone());
+                Box::pin(async move {
+                    let Some((_, to, router)) = agents.iter().find(|(u, _, _)| *u == url) else {
+                        bail!("no such agent {url}");
+                    };
+                    if !lan.linked(me, *to) {
+                        bail!("connect {url}: no route to host (the link is cut)");
+                    }
+                    let req = axum::http::Request::post(format!("/agent/{op}"))
+                        .header("content-type", "application/json")
+                        .body(axum::body::Body::from(body))?;
+                    let resp: axum::response::Response = router.clone().oneshot(req).await?;
+                    let code = resp.status().as_u16();
+                    let body = http_body_util::BodyExt::collect(resp.into_body())
+                        .await?
+                        .to_bytes()
+                        .to_vec();
+                    Ok((code, body))
+                })
+            });
+            let dir = tempfile::tempdir().unwrap();
+            let store = Store::open(dir.path().join("state.json")).unwrap();
+            let hs = hosts(b);
+            let vs = vms.to_vec();
+            store
+                .update(move |s| {
+                    for h in hs {
+                        s.hosts.insert(h.name.clone(), h);
+                    }
+                    for v in vs {
+                        s.vms.insert(v.id, v);
+                    }
+                })
+                .await
+                .unwrap();
+            let cfg = Arc::new(box_cfg(&b.name));
+            let hv = Libvirt {
+                me: b.name.clone(),
+                world: world.clone(),
+                lan: lan.clone(),
+            };
+            out.push(Node {
+                rec: Reconciler {
+                    store,
+                    hv: Arc::new(Dispatch {
+                        local: Arc::new(hv),
+                        cfg: cfg.clone(),
+                        http: reqwest::Client::new(),
+                        tokens: None,
+                        me: b.api_url.clone(),
+                        link: Some(link),
+                        fence: None,
+                    }),
+                    cfg,
+                    mesh: None,
+                    leadership: b.leadership.clone(),
+                    abe_ledger: Arc::default(),
+                    fence: Default::default(),
+                },
+                leading: None,
+                _dir: dir,
+            });
+        }
+        out
+    }
+
+    /// Let `d` pass, every box's reconciler taking its turn every 5 s as
+    /// `reconcile_interval_secs` does.
+    async fn reconcile_for(nodes: &mut [Node], d: Duration) {
+        let mut t = Duration::ZERO;
+        while t < d {
+            for n in nodes.iter_mut() {
+                n.rec.turn(&mut n.leading).await;
+            }
+            run_for(secs(5)).await;
+            t += secs(5);
+        }
+    }
+
+    async fn vm_in(n: &Node, name: &str) -> Vm {
+        n.rec
+            .store
+            .read()
+            .await
+            .vms
+            .into_values()
+            .find(|v| v.spec.name == name)
+            .unwrap()
+    }
+
+    async fn add(n: &Node, v: &Vm) {
+        let v = v.clone();
+        n.rec
+            .store
+            .update(move |s| {
+                s.vms.insert(v.id, v);
+            })
+            .await
+            .unwrap();
+    }
+
+    /// box0 leads; box5 follows. The link between them is
+    /// cut: box5 elects itself and both lead. Neither then starts
+    /// a VM of the other's host, a crashed VM is restarted only by its own
+    /// box, a VM created before the cut is placed by neither side (no
+    /// majority), and after the heal it is placed once.
+    #[tokio::test(start_paused = true)]
+    async fn two_boxes_cut_in_two_drive_only_their_own_vms() {
+        let lan = Lan::new();
+        let b0 = lan.spawn(Spec::new("box0", 2).vms(3));
+        let b5 = lan.spawn(Spec::new("box5", 1).vms(1));
+        assert_eq!(settle(&[&b0, &b5], secs(30)).await.0, "box0");
+
+        let world = Arc::new(Mutex::new(World::default()));
+        let vms = [
+            vm("b0-vm-1", Some("box0")),
+            vm("b0-vm-2", Some("box0")),
+            vm("b5-vm-1", Some("box5")),
+        ];
+        {
+            let mut w = world.lock().unwrap();
+            w.run("box0", "b0-vm-1");
+            w.run("box0", "b0-vm-2");
+            w.run("box5", "b5-vm-1");
+        }
+        let both = [record(&b0), record(&b5)];
+        let mut nodes = cluster(&lan, &[&b0, &b5], &world, |_| both.to_vec(), &vms).await;
+
+        // Linked: a new VM is placed once, by the leader.
+        let first = vm("new-1", None);
+        add(&nodes[0], &first).await;
+        reconcile_for(&mut nodes, secs(30)).await;
+        assert_eq!(vm_in(&nodes[0], "new-1").await.phase, VmPhase::Running);
+        {
+            let w = world.lock().unwrap();
+            assert_eq!(w.starts.len(), 1, "{:?}", w.starts);
+            assert!(w.twins().is_empty());
+        }
+
+        // Cut. Both crash one VM each, right away.
+        lan.partition(&[&[&b0], &[&b5]]);
+        let cut = lan.now();
+        {
+            let mut w = world.lock().unwrap();
+            w.running.get_mut("box0").unwrap().remove("b0-vm-1");
+            w.running.get_mut("box5").unwrap().remove("b5-vm-1");
+        }
+        reconcile_for(&mut nodes, secs(70)).await;
+        assert!(b0.is_leader().await && b5.is_leader().await, "both lead");
+
+        // Created just before the cut, mirrored to both: placed by neither.
+        let second = vm("new-2", None);
+        for n in &nodes {
+            add(n, &second).await;
+        }
+        reconcile_for(&mut nodes, secs(60)).await;
+        for n in &nodes {
+            let v = vm_in(n, "new-2").await;
+            assert_eq!(v.phase, VmPhase::Pending);
+            let m = v.message.unwrap_or_default();
+            assert!(m.contains("heard 1 of the 2 boxes"), "{m}");
+        }
+        // box5 never heard box0 in its term: box0's VMs are
+        // only marked unreachable there.
+        let m = vm_in(&nodes[1], "b0-vm-2")
+            .await
+            .message
+            .unwrap_or_default();
+        assert_eq!(m, "host box0 unreachable");
+        {
+            let w = world.lock().unwrap();
+            let during: Vec<_> = w.starts.iter().filter(|(at, _, _)| *at >= cut).collect();
+            let names: BTreeSet<(&str, &str)> = during
+                .iter()
+                .map(|(_, b, d)| (b.as_str(), d.as_str()))
+                .collect();
+            assert_eq!(
+                names,
+                BTreeSet::from([("box0", "b0-vm-1"), ("box5", "b5-vm-1")]),
+                "each box restarts its own crashed VM and nothing else: {during:?}"
+            );
+            assert!(w.twins().is_empty(), "twins: {:?}", w.twins());
+        }
+
+        // Heal: one leader, and the VM is placed exactly once.
+        lan.heal();
+        assert_eq!(settle(&[&b0, &b5], secs(30)).await.0, "box0");
+        reconcile_for(&mut nodes, secs(30)).await;
+        assert_eq!(vm_in(&nodes[0], "new-2").await.phase, VmPhase::Running);
+        let w = world.lock().unwrap();
+        assert_eq!(
+            w.starts.iter().filter(|(_, _, d)| d == "new-2").count(),
+            1,
+            "{:?}",
+            w.starts
+        );
+        assert!(w.twins().is_empty(), "twins: {:?}", w.twins());
+    }
+
+    /// The store of xdebbie#64: box5 holds box0's record as
+    /// box0's config wrote it (`qemu:///system`, no agent). Its start
+    /// marks the record unusable; when the link is cut and it leads, it
+    /// still never starts one of box0's VMs on its own libvirt.
+    #[tokio::test(start_paused = true)]
+    async fn the_record_of_issue_64_is_never_driven_by_a_lone_leader() {
+        let lan = Lan::new();
+        let b0 = lan.spawn(Spec::new("box0", 2).vms(3));
+        let b5 = lan.spawn(Spec::new("box5", 1).vms(1));
+        assert_eq!(settle(&[&b0, &b5], secs(30)).await.0, "box0");
+
+        let world = Arc::new(Mutex::new(World::default()));
+        let vms = [
+            vm("b0-vm-1", Some("box0")),
+            vm("b0-vm-2", Some("box0")),
+            vm("b5-vm-1", Some("box5")),
+        ];
+        {
+            let mut w = world.lock().unwrap();
+            w.run("box0", "b0-vm-1");
+            w.run("box0", "b0-vm-2");
+            w.run("box5", "b5-vm-1");
+        }
+        let bad: Host =
+            serde_json::from_value(serde_json::json!({"name": "box0", "uri": "qemu:///system"}))
+                .unwrap();
+        let (good_b0, good_b5) = (record(&b0), record(&b5));
+        let mut nodes = cluster(
+            &lan,
+            &[&b0, &b5],
+            &world,
+            |b| {
+                if b.name == "box0" {
+                    vec![good_b0.clone(), good_b5.clone()]
+                } else {
+                    vec![bad.clone(), good_b5.clone()]
+                }
+            },
+            &vms,
+        )
+        .await;
+        // box5's start (main.rs): its own records, then the mark.
+        let own = vec![good_b5.clone()];
+        let seeded = nodes[1]
+            .rec
+            .store
+            .update(|s| crate::registrar::seed_own_records(s, own))
+            .await
+            .unwrap();
+        assert_eq!(seeded.marked, ["box0"]);
+
+        lan.partition(&[&[&b0], &[&b5]]);
+        reconcile_for(&mut nodes, secs(90)).await;
+        assert!(b5.is_leader().await, "box5 leads its half");
+        {
+            let w = world.lock().unwrap();
+            let on_b5 = w.defined.get("box5").cloned().unwrap_or_default();
+            assert_eq!(
+                on_b5,
+                BTreeSet::from(["b5-vm-1".to_string()]),
+                "{:?}",
+                w.starts
+            );
+            assert!(w.twins().is_empty());
+        }
+        let h = nodes[1].rec.store.read().await.hosts["box0"].clone();
+        assert!(h.unusable.is_some(), "{h:?}");
+    }
+}

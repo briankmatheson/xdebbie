@@ -1,0 +1,18 @@
+table bridge xdebbie_fence {
+  set local_ok {
+    type ether_addr
+    elements = { 52:54:00:aa:01:00, 52:54:00:aa:02:00, 52:54:00:bb:03:00, 52:54:00:dd:00:05 }
+  }
+  set tunnel_deny {
+    type ether_addr
+    elements = { 52:54:00:aa:01:00, 52:54:00:aa:02:00 }
+  }
+  chain prerouting {
+    type filter hook prerouting priority -200; policy accept;
+    meta ibrname "virbr-xdebbie" iifname "gnv-b*" ether saddr @tunnel_deny counter drop
+    meta ibrname "virbr-xdebbie" iifname "gnv-b5" ether saddr { 52:54:00:23:00:fe, 52:54:00:23:07:fe } counter drop
+    meta ibrname "virbr-xdebbie" iifname "gnv-b7" ether saddr { 52:54:00:23:00:fe, 52:54:00:23:05:fe } counter drop
+    meta ibrname "virbr-xdebbie" iifname != "gnv-b*" ether saddr != @local_ok limit rate 5/second burst 20 packets log prefix "xdebbie-fence: " level warn
+    meta ibrname "virbr-xdebbie" iifname != "gnv-b*" ether saddr != @local_ok counter drop
+  }
+}

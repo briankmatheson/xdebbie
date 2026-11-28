@@ -11,6 +11,15 @@
 //! `qemu:///system`) and answers with the result. Hosts without an `agent`
 //! (added by hand with `xdctl host add`) are driven directly, as before.
 //!
+//! A record is never driven on this box's own libvirt unless it names one
+//! of this box's own `[[hosts]]` (xdebbie#64): an agentless record with a
+//! local URI (`qemu:///system`) under another box's name means "that box's
+//! libvirt" where it was written and "ours" here, and following it ran a
+//! second copy of every VM of that box beside the first. Such a record,
+//! and one the mirror marked `unusable`, is refused with an error naming
+//! the cause ([`Dispatch::target`]). The agent side refuses the same way a
+//! request for a host that is not one of its own.
+//!
 //! The routes are served by every box for itself (never forwarded) and are
 //! authenticated like everything else: the cluster token, or a client
 //! certificate signed by the cluster CA.
@@ -26,8 +35,13 @@ use crate::{
     api::ApiErr,
     config::Config,
     libvirt::{DomState, Hypervisor, Virsh},
+    mesh::fence::Expect,
     token::Tokens,
 };
+
+/// Tells this box's MAC fence (mesh/fence.rs) that a VM with this MAC is
+/// about to start or arrive here, or to leave, before its store says so.
+pub type FenceHook = Arc<dyn Fn(&str, Expect) + Send + Sync>;
 
 // ---------- wire types ----------
 
@@ -79,6 +93,12 @@ pub struct MigrateReq {
     pub vm: Vm,
 }
 #[derive(Serialize, Deserialize)]
+pub struct ExpectReq {
+    pub host: Host,
+    pub vm: Vm,
+    pub why: Expect,
+}
+#[derive(Serialize, Deserialize)]
 pub struct StateResp {
     pub state: Option<DomState>,
 }
@@ -109,10 +129,21 @@ fn same_url(a: &str, b: &str) -> bool {
         .eq_ignore_ascii_case(b.trim_end_matches('/'))
 }
 
+/// Why a record is never driven here, as every refused op says it.
+fn refusal(host: &Host, why: &str) -> anyhow::Error {
+    anyhow::anyhow!("host {}'s record {why}; refusing (xdebbie#64)", host.name)
+}
+
+/// Is `name` one of this box's own `[[hosts]]`?
+fn is_mine(cfg: &Config, name: &str) -> bool {
+    cfg.hosts.iter().any(|h| h.name == name)
+}
+
 /// The host as this box drives it: the `[[hosts]]` entry of the same name
 /// from the local config when there is one (local URI, local pool), else
 /// the record as the leader sent it with `qemu:///system` in place of a
-/// TLS URI pointing back at this box.
+/// TLS URI pointing back at this box. Only for records that are this
+/// box's to drive ([`Dispatch::target`], [`own`]).
 fn localize(cfg: &Config, host: &Host) -> Host {
     if let Some(mine) = cfg.hosts.iter().find(|h| h.name == host.name) {
         let mut h = host.clone();
@@ -139,11 +170,74 @@ pub struct Dispatch<H = Virsh> {
     pub tokens: Option<Arc<Tokens>>,
     /// This daemon's API URL; a host whose `agent` is this is local.
     pub me: String,
+    /// Carries agent calls instead of HTTP when set. `None` in the daemon;
+    /// the simulated cluster (discovery/sim_tests.rs) routes them in
+    /// process to each box's agent router, and fails them across a cut
+    /// link as an unreachable agent fails.
+    pub link: Option<AgentLink>,
+    /// This box's MAC fence, told before a VM starts or migrates on one of
+    /// this box's own hosts.
+    pub fence: Option<FenceHook>,
+}
+
+/// `(agent URL, op, JSON request) -> (HTTP status, JSON reply)`.
+pub type AgentLink = Arc<
+    dyn Fn(String, String, Vec<u8>) -> futures::future::BoxFuture<'static, Result<(u16, Vec<u8>)>>
+        + Send
+        + Sync,
+>;
+
+/// Where one op for a host record goes.
+enum Target {
+    /// Another box's daemon, at this API URL.
+    Agent(String),
+    /// This box's own hypervisor, with the host as it is driven here.
+    Local(Box<Host>),
 }
 
 impl<H: Hypervisor> Dispatch<H> {
-    fn agent<'a>(&self, host: &'a Host) -> Option<&'a str> {
-        host.agent.as_deref().filter(|a| !same_url(a, &self.me))
+    /// Decide where an op for `host` runs, or refuse it.
+    ///
+    /// - A record the mirror marked `unusable` is refused.
+    /// - An `agent` that is another box: that box's daemon.
+    /// - One of this box's own `[[hosts]]`: here, as configured.
+    /// - An `agent` that is this daemon but a name that is not one of ours
+    ///   (a renamed or stale record): refused, it is nobody's to drive.
+    /// - No `agent` and a URI that is this machine (`qemu:///system`,
+    ///   localhost, one of our names or addresses): refused. Under another
+    ///   box's name that is the split brain of xdebbie#64.
+    /// - No `agent` and a remote URI (`qemu+ssh://`, `qemu+tls://` to
+    ///   another machine): driven directly over that URI, as written.
+    fn target(&self, host: &Host) -> Result<Target> {
+        if let Some(why) = &host.unusable {
+            return Err(refusal(host, &format!("is marked unusable ({why})")));
+        }
+        match host.agent.as_deref() {
+            Some(a) if !same_url(a, &self.me) => return Ok(Target::Agent(a.to_string())),
+            _ if is_mine(&self.cfg, &host.name) => {
+                return Ok(Target::Local(Box::new(localize(&self.cfg, host))));
+            }
+            Some(_) => {
+                return Err(refusal(
+                    host,
+                    "names this daemon as its agent but is not one of this box's [[hosts]]",
+                ));
+            }
+            None => {}
+        }
+        if crate::libvirt::uri_is_local(&host.uri) {
+            return Err(refusal(host, "points at this box's own libvirt"));
+        }
+        Ok(Target::Local(Box::new(host.clone())))
+    }
+
+    /// Tell this box's own fence, for a host that is this box's own.
+    fn expect_here(&self, host: &Host, vm: &Vm, why: Expect) {
+        if let Some(f) = &self.fence
+            && is_mine(&self.cfg, &host.name)
+        {
+            f(&vm.mac(), why);
+        }
     }
 
     async fn call<Req: Serialize, Resp: DeserializeOwned>(
@@ -153,16 +247,31 @@ impl<H: Hypervisor> Dispatch<H> {
         req: &Req,
     ) -> Result<Resp> {
         let url = format!("{}/v1/agent/{op}", agent.trim_end_matches('/'));
-        let mut r = self.http.post(&url).json(req);
-        if let Some(t) = &self.tokens {
-            r = r.bearer_auth(t.get().await.current);
-        }
-        let resp = r.send().await.with_context(|| format!("agent {url}"))?;
-        let status = resp.status();
-        let body = resp
-            .bytes()
-            .await
-            .with_context(|| format!("agent {url}: reading reply"))?;
+        let (status, body) = match &self.link {
+            Some(link) => {
+                let (code, body) =
+                    link(agent.to_string(), op.to_string(), serde_json::to_vec(req)?)
+                        .await
+                        .with_context(|| format!("agent {url}"))?;
+                (
+                    reqwest::StatusCode::from_u16(code).context("agent status")?,
+                    body.into(),
+                )
+            }
+            None => {
+                let mut r = self.http.post(&url).json(req);
+                if let Some(t) = &self.tokens {
+                    r = r.bearer_auth(t.get().await.current);
+                }
+                let resp = r.send().await.with_context(|| format!("agent {url}"))?;
+                let status = resp.status();
+                let body = resp
+                    .bytes()
+                    .await
+                    .with_context(|| format!("agent {url}: reading reply"))?;
+                (status, body)
+            }
+        };
         if !status.is_success() {
             let msg = serde_json::from_slice::<ApiError>(&body)
                 .map(|e| e.error)
@@ -175,56 +284,52 @@ impl<H: Hypervisor> Dispatch<H> {
 
 impl<H: Hypervisor> Hypervisor for Dispatch<H> {
     async fn inventory(&self, host: &Host) -> Result<Capacity> {
-        match self.agent(host) {
-            Some(a) => {
-                self.call(a, "inventory", &HostReq { host: host.clone() })
+        match self.target(host)? {
+            Target::Agent(a) => {
+                self.call(&a, "inventory", &HostReq { host: host.clone() })
                     .await
             }
-            None => self.local.inventory(&localize(&self.cfg, host)).await,
+            Target::Local(h) => self.local.inventory(&h).await,
         }
     }
 
     /// Asked where the VMs run: the ABE answers anyone, but the reading
     /// is one more thing the agent owns (its client, its TLS trust).
     async fn abe_utilization(&self, host: &Host) -> Result<Option<AbeCapacity>> {
-        match self.agent(host) {
-            Some(a) => {
+        match self.target(host)? {
+            Target::Agent(a) => {
                 let r: AbeResp = self
-                    .call(a, "abe-utilization", &HostReq { host: host.clone() })
+                    .call(&a, "abe-utilization", &HostReq { host: host.clone() })
                     .await?;
                 Ok(r.capacity)
             }
-            None => self.local.abe_utilization(&localize(&self.cfg, host)).await,
+            Target::Local(h) => self.local.abe_utilization(&h).await,
         }
     }
 
     /// Runs where the disks are connected: only that box knows which of
     /// its NVMe controllers are up.
     async fn refresh_endpoints(&self, host: &Host, disks: &mut Vec<Disk>) -> Result<bool> {
-        match self.agent(host) {
-            Some(a) => {
+        match self.target(host)? {
+            Target::Agent(a) => {
                 let req = RefreshReq {
                     host: host.clone(),
                     disks: disks.clone(),
                 };
-                let r: RefreshResp = self.call(a, "refresh-endpoints", &req).await?;
+                let r: RefreshResp = self.call(&a, "refresh-endpoints", &req).await?;
                 *disks = r.disks;
                 Ok(r.changed)
             }
-            None => {
-                self.local
-                    .refresh_endpoints(&localize(&self.cfg, host), disks)
-                    .await
-            }
+            Target::Local(h) => self.local.refresh_endpoints(&h, disks).await,
         }
     }
 
     async fn state(&self, host: &Host, vm: &Vm) -> Result<Option<DomState>> {
-        match self.agent(host) {
-            Some(a) => {
+        match self.target(host)? {
+            Target::Agent(a) => {
                 let r: StateResp = self
                     .call(
-                        a,
+                        &a,
                         "state",
                         &VmReq {
                             host: host.clone(),
@@ -234,38 +339,34 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                     .await?;
                 Ok(r.state)
             }
-            None => self.local.state(&localize(&self.cfg, host), vm).await,
+            Target::Local(h) => self.local.state(&h, vm).await,
         }
     }
 
     async fn prepare_disks(&self, host: &Host, vm: &Vm, disks: &mut Vec<Disk>) -> Result<()> {
-        match self.agent(host) {
-            Some(a) => {
+        match self.target(host)? {
+            Target::Agent(a) => {
                 let req = DisksReq {
                     host: host.clone(),
                     vm: vm.clone(),
                     disks: disks.clone(),
                 };
-                let r: DisksResp = self.call(a, "prepare-disks", &req).await?;
+                let r: DisksResp = self.call(&a, "prepare-disks", &req).await?;
                 *disks = r.disks;
                 match r.error {
                     Some(e) => bail!("{e}"),
                     None => Ok(()),
                 }
             }
-            None => {
-                self.local
-                    .prepare_disks(&localize(&self.cfg, host), vm, disks)
-                    .await
-            }
+            Target::Local(h) => self.local.prepare_disks(&h, vm, disks).await,
         }
     }
 
     async fn provision(&self, host: &Host, vm: &Vm) -> Result<()> {
-        match self.agent(host) {
-            Some(a) => self
+        match self.target(host)? {
+            Target::Agent(a) => self
                 .call::<_, Empty>(
-                    a,
+                    &a,
                     "provision",
                     &VmReq {
                         host: host.clone(),
@@ -274,15 +375,15 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                 )
                 .await
                 .map(drop),
-            None => self.local.provision(&localize(&self.cfg, host), vm).await,
+            Target::Local(h) => self.local.provision(&h, vm).await,
         }
     }
 
     async fn start(&self, host: &Host, vm: &Vm) -> Result<()> {
-        match self.agent(host) {
-            Some(a) => self
+        match self.target(host)? {
+            Target::Agent(a) => self
                 .call::<_, Empty>(
-                    a,
+                    &a,
                     "start",
                     &VmReq {
                         host: host.clone(),
@@ -291,15 +392,18 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                 )
                 .await
                 .map(drop),
-            None => self.local.start(&localize(&self.cfg, host), vm).await,
+            Target::Local(h) => {
+                self.expect_here(host, vm, Expect::Arriving);
+                self.local.start(&h, vm).await
+            }
         }
     }
 
     async fn shutdown(&self, host: &Host, vm: &Vm, force: bool) -> Result<()> {
-        match self.agent(host) {
-            Some(a) => self
+        match self.target(host)? {
+            Target::Agent(a) => self
                 .call::<_, Empty>(
-                    a,
+                    &a,
                     "shutdown",
                     &ShutdownReq {
                         host: host.clone(),
@@ -309,19 +413,15 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                 )
                 .await
                 .map(drop),
-            None => {
-                self.local
-                    .shutdown(&localize(&self.cfg, host), vm, force)
-                    .await
-            }
+            Target::Local(h) => self.local.shutdown(&h, vm, force).await,
         }
     }
 
     async fn reboot(&self, host: &Host, vm: &Vm) -> Result<()> {
-        match self.agent(host) {
-            Some(a) => self
+        match self.target(host)? {
+            Target::Agent(a) => self
                 .call::<_, Empty>(
-                    a,
+                    &a,
                     "reboot",
                     &VmReq {
                         host: host.clone(),
@@ -330,15 +430,15 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                 )
                 .await
                 .map(drop),
-            None => self.local.reboot(&localize(&self.cfg, host), vm).await,
+            Target::Local(h) => self.local.reboot(&h, vm).await,
         }
     }
 
     async fn destroy(&self, host: &Host, vm: &Vm) -> Result<()> {
-        match self.agent(host) {
-            Some(a) => self
+        match self.target(host)? {
+            Target::Agent(a) => self
                 .call::<_, Empty>(
-                    a,
+                    &a,
                     "destroy",
                     &VmReq {
                         host: host.clone(),
@@ -347,15 +447,15 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                 )
                 .await
                 .map(drop),
-            None => self.local.destroy(&localize(&self.cfg, host), vm).await,
+            Target::Local(h) => self.local.destroy(&h, vm).await,
         }
     }
 
     async fn addresses(&self, host: &Host, vm: &Vm) -> Result<Vec<Address>> {
-        match self.agent(host) {
-            Some(a) => {
+        match self.target(host)? {
+            Target::Agent(a) => {
                 self.call(
-                    a,
+                    &a,
                     "addresses",
                     &VmReq {
                         host: host.clone(),
@@ -364,17 +464,17 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                 )
                 .await
             }
-            None => self.local.addresses(&localize(&self.cfg, host), vm).await,
+            Target::Local(h) => self.local.addresses(&h, vm).await,
         }
     }
 
     async fn tap_owners(&self, host: &Host) -> Result<HashMap<String, String>> {
-        match self.agent(host) {
-            Some(a) => {
-                self.call(a, "tap-owners", &HostReq { host: host.clone() })
+        match self.target(host)? {
+            Target::Agent(a) => {
+                self.call(&a, "tap-owners", &HostReq { host: host.clone() })
                     .await
             }
-            None => self.local.tap_owners(&localize(&self.cfg, host)).await,
+            Target::Local(h) => self.local.tap_owners(&h).await,
         }
     }
 
@@ -382,10 +482,34 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
     /// whoever runs this, so LVM-backed migration between boxes is as
     /// unsupported as it was; qcow2 pools with `--copy-storage-inc` work.
     async fn migrate(&self, src: &Host, dst: &Host, vm: &Vm) -> Result<()> {
-        match self.agent(src) {
-            Some(a) => self
+        // The destination's fence lets the VM's frames out of its taps
+        // before the switchover (mesh/fence.rs); the source's lets them in
+        // from the tunnel after it (its agent does that for itself).
+        match self.target(dst)? {
+            Target::Agent(a) => {
+                let req = ExpectReq {
+                    host: dst.clone(),
+                    vm: vm.clone(),
+                    why: Expect::Arriving,
+                };
+                if let Err(e) = self.call::<_, Empty>(&a, "expect", &req).await {
+                    let e = format!("{e:#}");
+                    // A daemon from before the fence has no such route.
+                    if !e.contains("404") {
+                        bail!("destination {} did not open its MAC fence: {e}", dst.name);
+                    }
+                    tracing::warn!(host = %dst.name, "destination has no MAC fence to open (older xdebbied); migrating anyway");
+                }
+            }
+            Target::Local(_) => self.expect_here(dst, vm, Expect::Arriving),
+        }
+        if matches!(self.target(src)?, Target::Local(_)) {
+            self.expect_here(src, vm, Expect::Leaving);
+        }
+        match self.target(src)? {
+            Target::Agent(a) => self
                 .call::<_, Empty>(
-                    a,
+                    &a,
                     "migrate",
                     &MigrateReq {
                         src: src.clone(),
@@ -395,46 +519,38 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
                 )
                 .await
                 .map(drop),
-            None => self.local.migrate(&localize(&self.cfg, src), dst, vm).await,
+            Target::Local(h) => self.local.migrate(&h, dst, vm).await,
         }
     }
 
     async fn attach_volume(&self, host: &Host, vm: &Vm, vol: &Volume) -> Result<String> {
-        match self.agent(host) {
-            Some(a) => {
+        match self.target(host)? {
+            Target::Agent(a) => {
                 let req = AttachReq {
                     host: host.clone(),
                     vm: vm.clone(),
                     vol: vol.clone(),
                 };
-                let r: TargetResp = self.call(a, "attach-volume", &req).await?;
+                let r: TargetResp = self.call(&a, "attach-volume", &req).await?;
                 Ok(r.target)
             }
-            None => {
-                self.local
-                    .attach_volume(&localize(&self.cfg, host), vm, vol)
-                    .await
-            }
+            Target::Local(h) => self.local.attach_volume(&h, vm, vol).await,
         }
     }
 
     async fn detach_volume(&self, host: &Host, vol: &Volume, att: &Attachment) -> Result<()> {
-        match self.agent(host) {
-            Some(a) => {
+        match self.target(host)? {
+            Target::Agent(a) => {
                 let req = DetachReq {
                     host: host.clone(),
                     vol: vol.clone(),
                     att: att.clone(),
                 };
-                self.call::<_, Empty>(a, "detach-volume", &req)
+                self.call::<_, Empty>(&a, "detach-volume", &req)
                     .await
                     .map(drop)
             }
-            None => {
-                self.local
-                    .detach_volume(&localize(&self.cfg, host), vol, att)
-                    .await
-            }
+            Target::Local(h) => self.local.detach_volume(&h, vol, att).await,
         }
     }
 }
@@ -444,6 +560,8 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
 pub struct AgentApi<H = Virsh> {
     pub hv: Arc<H>,
     pub cfg: Arc<Config>,
+    /// This box's MAC fence (mesh/fence.rs).
+    pub fence: Option<FenceHook>,
 }
 
 impl<H> Clone for AgentApi<H> {
@@ -451,6 +569,15 @@ impl<H> Clone for AgentApi<H> {
         Self {
             hv: self.hv.clone(),
             cfg: self.cfg.clone(),
+            fence: self.fence.clone(),
+        }
+    }
+}
+
+impl<H> AgentApi<H> {
+    fn expect(&self, vm: &Vm, why: Expect) {
+        if let Some(f) = &self.fence {
+            f(&vm.mac(), why);
         }
     }
 }
@@ -472,6 +599,7 @@ pub fn router<H: Hypervisor>(api: AgentApi<H>) -> Router {
         .route("/agent/addresses", post(addresses::<H>))
         .route("/agent/tap-owners", post(tap_owners::<H>))
         .route("/agent/migrate", post(migrate::<H>))
+        .route("/agent/expect", post(expect::<H>))
         .route("/agent/attach-volume", post(attach_volume::<H>))
         .route("/agent/detach-volume", post(detach_volume::<H>))
         .with_state(api)
@@ -483,11 +611,25 @@ fn err(e: anyhow::Error) -> ApiErr {
     ApiErr::internal(format!("{e:#}"))
 }
 
+/// The host a request names, as this box drives it, if it is one of this
+/// box's own `[[hosts]]`. The leader only ever sends an agent the records
+/// that box registered; anything else would run another box's VM here
+/// (xdebbie#64), so it is refused (409) before libvirt is touched.
+fn own(cfg: &Config, host: &Host) -> Result<Host, ApiErr> {
+    if !is_mine(cfg, &host.name) {
+        return Err(ApiErr::refused(format!(
+            "host {} is not one of this box's [[hosts]]; refusing (xdebbie#64)",
+            host.name
+        )));
+    }
+    Ok(localize(cfg, host))
+}
+
 async fn inventory<H: Hypervisor>(
     State(a): State<AgentApi<H>>,
     Json(q): Json<HostReq>,
 ) -> R<Capacity> {
-    a.hv.inventory(&localize(&a.cfg, &q.host))
+    a.hv.inventory(&own(&a.cfg, &q.host)?)
         .await
         .map(Json)
         .map_err(err)
@@ -497,7 +639,7 @@ async fn abe_utilization<H: Hypervisor>(
     Json(q): Json<HostReq>,
 ) -> R<AbeResp> {
     let capacity =
-        a.hv.abe_utilization(&localize(&a.cfg, &q.host))
+        a.hv.abe_utilization(&own(&a.cfg, &q.host)?)
             .await
             .map_err(err)?;
     Ok(Json(AbeResp { capacity }))
@@ -507,7 +649,7 @@ async fn refresh_endpoints<H: Hypervisor>(
     Json(mut q): Json<RefreshReq>,
 ) -> R<RefreshResp> {
     let changed =
-        a.hv.refresh_endpoints(&localize(&a.cfg, &q.host), &mut q.disks)
+        a.hv.refresh_endpoints(&own(&a.cfg, &q.host)?, &mut q.disks)
             .await
             .map_err(err)?;
     Ok(Json(RefreshResp {
@@ -517,7 +659,7 @@ async fn refresh_endpoints<H: Hypervisor>(
 }
 async fn state<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<VmReq>) -> R<StateResp> {
     let state =
-        a.hv.state(&localize(&a.cfg, &q.host), &q.vm)
+        a.hv.state(&own(&a.cfg, &q.host)?, &q.vm)
             .await
             .map_err(err)?;
     Ok(Json(StateResp { state }))
@@ -527,7 +669,7 @@ async fn prepare_disks<H: Hypervisor>(
     Json(mut q): Json<DisksReq>,
 ) -> R<DisksResp> {
     let r =
-        a.hv.prepare_disks(&localize(&a.cfg, &q.host), &q.vm, &mut q.disks)
+        a.hv.prepare_disks(&own(&a.cfg, &q.host)?, &q.vm, &mut q.disks)
             .await;
     Ok(Json(DisksResp {
         disks: q.disks,
@@ -535,34 +677,34 @@ async fn prepare_disks<H: Hypervisor>(
     }))
 }
 async fn provision<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<VmReq>) -> R<Empty> {
-    a.hv.provision(&localize(&a.cfg, &q.host), &q.vm)
+    a.hv.provision(&own(&a.cfg, &q.host)?, &q.vm)
         .await
         .map_err(err)?;
     Ok(Json(Empty {}))
 }
 async fn start<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<VmReq>) -> R<Empty> {
-    a.hv.start(&localize(&a.cfg, &q.host), &q.vm)
-        .await
-        .map_err(err)?;
+    let h = own(&a.cfg, &q.host)?;
+    a.expect(&q.vm, Expect::Arriving);
+    a.hv.start(&h, &q.vm).await.map_err(err)?;
     Ok(Json(Empty {}))
 }
 async fn shutdown<H: Hypervisor>(
     State(a): State<AgentApi<H>>,
     Json(q): Json<ShutdownReq>,
 ) -> R<Empty> {
-    a.hv.shutdown(&localize(&a.cfg, &q.host), &q.vm, q.force)
+    a.hv.shutdown(&own(&a.cfg, &q.host)?, &q.vm, q.force)
         .await
         .map_err(err)?;
     Ok(Json(Empty {}))
 }
 async fn reboot<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<VmReq>) -> R<Empty> {
-    a.hv.reboot(&localize(&a.cfg, &q.host), &q.vm)
+    a.hv.reboot(&own(&a.cfg, &q.host)?, &q.vm)
         .await
         .map_err(err)?;
     Ok(Json(Empty {}))
 }
 async fn destroy<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<VmReq>) -> R<Empty> {
-    a.hv.destroy(&localize(&a.cfg, &q.host), &q.vm)
+    a.hv.destroy(&own(&a.cfg, &q.host)?, &q.vm)
         .await
         .map_err(err)?;
     Ok(Json(Empty {}))
@@ -571,7 +713,7 @@ async fn addresses<H: Hypervisor>(
     State(a): State<AgentApi<H>>,
     Json(q): Json<VmReq>,
 ) -> R<Vec<Address>> {
-    a.hv.addresses(&localize(&a.cfg, &q.host), &q.vm)
+    a.hv.addresses(&own(&a.cfg, &q.host)?, &q.vm)
         .await
         .map(Json)
         .map_err(err)
@@ -580,7 +722,7 @@ async fn tap_owners<H: Hypervisor>(
     State(a): State<AgentApi<H>>,
     Json(q): Json<HostReq>,
 ) -> R<HashMap<String, String>> {
-    a.hv.tap_owners(&localize(&a.cfg, &q.host))
+    a.hv.tap_owners(&own(&a.cfg, &q.host)?)
         .await
         .map(Json)
         .map_err(err)
@@ -589,9 +731,15 @@ async fn migrate<H: Hypervisor>(
     State(a): State<AgentApi<H>>,
     Json(q): Json<MigrateReq>,
 ) -> R<Empty> {
-    a.hv.migrate(&localize(&a.cfg, &q.src), &q.dst, &q.vm)
-        .await
-        .map_err(err)?;
+    let src = own(&a.cfg, &q.src)?;
+    a.expect(&q.vm, Expect::Leaving);
+    a.hv.migrate(&src, &q.dst, &q.vm).await.map_err(err)?;
+    Ok(Json(Empty {}))
+}
+/// A VM is about to arrive here (the leader asks before a migration).
+async fn expect<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<ExpectReq>) -> R<Empty> {
+    own(&a.cfg, &q.host)?;
+    a.expect(&q.vm, q.why);
     Ok(Json(Empty {}))
 }
 async fn attach_volume<H: Hypervisor>(
@@ -599,7 +747,7 @@ async fn attach_volume<H: Hypervisor>(
     Json(q): Json<AttachReq>,
 ) -> R<TargetResp> {
     let target =
-        a.hv.attach_volume(&localize(&a.cfg, &q.host), &q.vm, &q.vol)
+        a.hv.attach_volume(&own(&a.cfg, &q.host)?, &q.vm, &q.vol)
             .await
             .map_err(err)?;
     Ok(Json(TargetResp { target }))
@@ -608,7 +756,7 @@ async fn detach_volume<H: Hypervisor>(
     State(a): State<AgentApi<H>>,
     Json(q): Json<DetachReq>,
 ) -> R<Empty> {
-    a.hv.detach_volume(&localize(&a.cfg, &q.host), &q.vol, &q.att)
+    a.hv.detach_volume(&own(&a.cfg, &q.host)?, &q.vol, &q.att)
         .await
         .map_err(err)?;
     Ok(Json(Empty {}))
@@ -800,6 +948,7 @@ mod tests {
             router(AgentApi {
                 hv: fake.clone(),
                 cfg: Arc::new(box1_cfg),
+                fence: None,
             }),
         );
         let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
@@ -812,6 +961,8 @@ mod tests {
             http: reqwest::Client::new(),
             tokens: None,
             me: "http://leader:23443".into(),
+            link: None,
+            fence: None,
         };
         // What the leader's store holds for box1: the registrar's remote view.
         let h = host("box1", "qemu+tls://10.23.1.1/system", Some(&agent_url));
@@ -835,11 +986,7 @@ mod tests {
         assert!(e.contains("no such domain") && e.contains("reboot"), "{e}");
         assert_eq!(d.addresses(&h, &v).await.unwrap()[0].address, "10.23.1.5");
         assert_eq!(d.tap_owners(&h).await.unwrap()["vnet3"], "xd-abc");
-        let dst = host(
-            "box2",
-            "qemu+tls://10.23.2.1/system",
-            Some("http://box2:23443"),
-        );
+        let dst = host("box2", "qemu+tls://192.0.2.2/system", None);
         d.migrate(&h, &dst, &v).await.unwrap();
         let vol: Volume = serde_json::from_value(serde_json::json!({
             "id": "fedcba9876543210fedcba9876543210", "name": "data", "server": "https://10.22.1.1:443",
@@ -892,10 +1039,8 @@ mod tests {
     /// provisioned and started there, beside the real ones on box0.
     ///
     /// A host record that means "this machine's libvirt" but names another
-    /// box must never reach the local hypervisor. Ignored until the fix
-    /// lands; run it with `cargo test -p xdebbied -- --ignored split_brain`.
+    /// box must never reach the local hypervisor ([`Dispatch::target`]).
     #[tokio::test]
-    #[ignore = "xdebbie#64: a mirrored agentless qemu:///system record of another box is driven locally"]
     async fn split_brain_another_boxs_local_record_is_never_driven_here() {
         let local = Arc::new(Fake::default());
         // box5, as simplyaviary was: its own [[hosts]] entry only
@@ -910,6 +1055,8 @@ mod tests {
             http: reqwest::Client::new(),
             tokens: None,
             me: "https://box5:23443".into(),
+            link: None,
+            fence: None,
         };
         // box0's record as box5 mirrored it from box0 (the old leader)
         let box0 = host("box0", "qemu:///system", None);
@@ -927,6 +1074,235 @@ mod tests {
         );
     }
 
+    fn box5() -> Dispatch<Fake> {
+        Dispatch {
+            local: Arc::new(Fake::default()),
+            cfg: Arc::new(
+                toml::from_str(
+                    "state_file = 'unused'\n[[hosts]]\nname = 'box5'\nuri = 'qemu:///system'",
+                )
+                .unwrap(),
+            ),
+            http: reqwest::Client::new(),
+            tokens: None,
+            me: "https://box5:23443".into(),
+            link: None,
+            fence: None,
+        }
+    }
+
+    /// Every op is refused for such a record, and the error names the
+    /// cause, so `xdctl vm ls` shows why nothing happens.
+    #[tokio::test]
+    async fn every_op_on_another_boxs_local_record_is_refused_with_the_cause() {
+        let d = box5();
+        let box0 = host("box0", "qemu:///system", None);
+        let v = vm("vm-5");
+        let want = "host box0's record points at this box's own libvirt; refusing (xdebbie#64)";
+        let mut disks = vec![];
+        let errs = vec![
+            d.inventory(&box0).await.unwrap_err(),
+            d.abe_utilization(&box0).await.unwrap_err(),
+            d.refresh_endpoints(&box0, &mut disks).await.unwrap_err(),
+            d.state(&box0, &v).await.unwrap_err(),
+            d.prepare_disks(&box0, &v, &mut disks).await.unwrap_err(),
+            d.provision(&box0, &v).await.unwrap_err(),
+            d.start(&box0, &v).await.unwrap_err(),
+            d.shutdown(&box0, &v, true).await.unwrap_err(),
+            d.reboot(&box0, &v).await.unwrap_err(),
+            d.destroy(&box0, &v).await.unwrap_err(),
+            d.addresses(&box0, &v).await.unwrap_err(),
+            d.tap_owners(&box0).await.unwrap_err(),
+            d.migrate(&box0, &host("box5", "qemu:///system", None), &v)
+                .await
+                .unwrap_err(),
+        ];
+        for e in errs {
+            assert_eq!(e.to_string(), want);
+        }
+        // localhost spelled out is the same machine
+        let e = d
+            .start(&host("box0", "qemu+tcp://localhost/system", None), &v)
+            .await
+            .unwrap_err();
+        assert!(e.to_string().contains("this box's own libvirt"), "{e}");
+        assert!(d.local.calls.lock().unwrap().is_empty());
+    }
+
+    /// The mirror's mark, and a record that names this daemon as agent
+    /// under a name this box does not have, are refused too.
+    #[tokio::test]
+    async fn unusable_and_misattributed_records_are_refused() {
+        let d = box5();
+        let v = vm("vm-5");
+        let mut marked = host(
+            "box0",
+            "qemu+tls://10.23.0.1/system",
+            Some("https://box0:23443"),
+        );
+        marked.unusable = Some("mirrored with a local URI".into());
+        let e = d.start(&marked, &v).await.unwrap_err().to_string();
+        assert!(
+            e.contains("marked unusable") && e.contains("xdebbie#64"),
+            "{e}"
+        );
+        let e = d
+            .start(
+                &host(
+                    "box0",
+                    "qemu+tls://10.23.0.1/system",
+                    Some("https://box5:23443"),
+                ),
+                &v,
+            )
+            .await
+            .unwrap_err()
+            .to_string();
+        assert!(e.contains("not one of this box's [[hosts]]"), "{e}");
+        assert!(d.local.calls.lock().unwrap().is_empty());
+    }
+
+    /// An agentless record with a remote URI is driven over that URI as
+    /// written: a `qemu+tls://` URI of another machine is no longer turned
+    /// into `qemu:///system` here (the same mistake as #64, by another
+    /// road). This box's own record still runs as configured.
+    #[tokio::test]
+    async fn agentless_remote_records_keep_their_uri() {
+        let d = box5();
+        let v = vm("w1");
+        d.start(&host("srv7", "qemu+tls://192.0.2.7/system", None), &v)
+            .await
+            .unwrap();
+        d.start(
+            &host(
+                "box5",
+                "qemu+tls://10.23.5.1/system",
+                Some("https://box5:23443"),
+            ),
+            &v,
+        )
+        .await
+        .unwrap();
+        assert_eq!(
+            d.local.calls.lock().unwrap().clone(),
+            vec![
+                "start@srv7:qemu+tls://192.0.2.7/system",
+                "start@box5:qemu:///system"
+            ]
+        );
+    }
+
+    /// The MAC fence hears of a VM before it shows up: the box it starts
+    /// on before the start, and both ends of a migration before it (the
+    /// destination first, through its agent's `expect`).
+    #[tokio::test]
+    async fn starts_and_migrations_tell_the_fences_first() {
+        type Log = Arc<std::sync::Mutex<Vec<String>>>;
+        let log: Log = Arc::default();
+        async fn serve(name: &str, log: &Log, fake: Arc<Fake>) -> String {
+            let cfg: Config = toml::from_str(&format!(
+                "state_file = 'unused'\n[[hosts]]\nname = '{name}'\nuri = 'qemu:///system'"
+            ))
+            .unwrap();
+            let (l, n) = (log.clone(), name.to_string());
+            let fence: FenceHook = Arc::new(move |mac: &str, why| {
+                l.lock().unwrap().push(format!("{n} {mac} {why:?}"))
+            });
+            let app = Router::new().nest(
+                "/v1",
+                router(AgentApi {
+                    hv: fake,
+                    cfg: Arc::new(cfg),
+                    fence: Some(fence),
+                }),
+            );
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let url = format!("http://{}", listener.local_addr().unwrap());
+            tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+            url
+        }
+        let fake1 = Arc::new(Fake::default());
+        let u1 = serve("box1", &log, fake1.clone()).await;
+        let u2 = serve("box2", &log, Arc::new(Fake::default())).await;
+        let d = Dispatch {
+            local: Arc::new(Fake::default()),
+            cfg: Arc::new(toml::from_str("state_file = 'unused'").unwrap()),
+            http: reqwest::Client::new(),
+            tokens: None,
+            me: "http://leader:23443".into(),
+            link: None,
+            fence: None,
+        };
+        let b1 = host("box1", "qemu+tls://10.23.1.1/system", Some(&u1));
+        let b2 = host("box2", "qemu+tls://10.23.2.1/system", Some(&u2));
+        let v = vm("w1-cp-abc");
+        let mac = v.mac();
+        d.start(&b1, &v).await.unwrap();
+        d.migrate(&b1, &b2, &v).await.unwrap();
+        assert_eq!(
+            log.lock().unwrap().clone(),
+            vec![
+                format!("box1 {mac} Arriving"),
+                format!("box2 {mac} Arriving"),
+                format!("box1 {mac} Leaving"),
+            ]
+        );
+        assert!(
+            fake1
+                .calls
+                .lock()
+                .unwrap()
+                .contains(&"migrate->box2@box1:qemu:///system".to_string())
+        );
+        // A destination that cannot open its fence stops the migration.
+        let gone = host(
+            "box3",
+            "qemu+tls://10.23.3.1/system",
+            Some("http://127.0.0.1:9"),
+        );
+        let e = d.migrate(&b1, &gone, &v).await.unwrap_err().to_string();
+        assert!(e.contains("did not open its MAC fence"), "{e}");
+    }
+
+    /// The agent side: a request for a host that is not one of this box's
+    /// `[[hosts]]` is refused with 409 before libvirt is touched.
+    #[tokio::test]
+    async fn the_agent_refuses_a_host_that_is_not_its_own() {
+        let fake = Arc::new(Fake::default());
+        let cfg: Config = toml::from_str(
+            "state_file = 'unused'\n[[hosts]]\nname = 'box1'\nuri = 'qemu:///system'",
+        )
+        .unwrap();
+        let app = Router::new().nest(
+            "/v1",
+            router(AgentApi {
+                hv: fake.clone(),
+                cfg: Arc::new(cfg),
+                fence: None,
+            }),
+        );
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let agent_url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        let d = Dispatch {
+            local: Arc::new(Fake::default()),
+            cfg: Arc::new(toml::from_str("state_file = 'unused'").unwrap()),
+            http: reqwest::Client::new(),
+            tokens: None,
+            me: "http://leader:23443".into(),
+            link: None,
+            fence: None,
+        };
+        // a record that names box1's daemon as agent for another box
+        let wrong = host("box0", "qemu+tls://10.23.0.1/system", Some(&agent_url));
+        let e = d.start(&wrong, &vm("vm-5")).await.unwrap_err().to_string();
+        assert!(
+            e.contains("409") && e.contains("host box0 is not one of this box's [[hosts]]"),
+            "{e}"
+        );
+        assert!(fake.calls.lock().unwrap().is_empty());
+    }
+
     #[tokio::test]
     async fn own_and_agentless_hosts_stay_local() {
         let local = Arc::new(Fake::default());
@@ -941,6 +1317,8 @@ mod tests {
             http: reqwest::Client::new(),
             tokens: None,
             me: "https://box0:23443".into(),
+            link: None,
+            fence: None,
         };
         // mirrored from a previous leader: remote view of ourselves
         d.inventory(&host(

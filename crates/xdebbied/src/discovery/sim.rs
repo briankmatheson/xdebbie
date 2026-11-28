@@ -217,6 +217,11 @@ impl Lan {
         }
     }
 
+    /// Do boxes `a` and `b` (by [`SimBox::idx`]) hear each other now?
+    pub fn linked(&self, a: usize, b: usize) -> bool {
+        self.bus.lock().unwrap().linked(a, b)
+    }
+
     /// Restore every cut link (unplugged boxes stay unplugged).
     pub fn heal(&self) {
         self.bus.lock().unwrap().cut.clear();

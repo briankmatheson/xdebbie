@@ -56,10 +56,12 @@ should show, among others:
 | Table | Owner | What |
 |---|---|---|
 | `inet xdebbie_mesh` | the mesh (`[mesh] firewall = true`) | drops Geneve arriving on any interface but the underlay, whatever ufw says |
+| `bridge xdebbie_fence` | the mesh (`[mesh] fence`, not `"off"`) | the [MAC fence](mesh.md#the-mac-fence): drops frames from tunnels that carry the MAC of a VM running here or another box's bridge MAC; logs (or drops) local VMs' frames from MACs that are not this box's VMs |
 | `ip xdebbie_host` | bootstrap and `/v1/settings` | masquerades the overlay, sends VM DNS to `upstream_dns`, drops new flows into the bridge from other interfaces (except the underlay with `mesh_routed`), and forwards nothing in or out of the storage bridge |
 
 ```bash
 sudo nft list table inet xdebbie_mesh
+sudo nft list table bridge xdebbie_fence
 sudo nft list table ip xdebbie_host
 ```
 

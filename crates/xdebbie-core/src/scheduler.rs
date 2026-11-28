@@ -294,6 +294,7 @@ mod tests {
         Host {
             name: name.into(),
             uri: format!("qemu+ssh://{name}/system"),
+            unusable: None,
             failure_domain: fd.into(),
             control_plane_eligible: true,
             labels: Default::default(),

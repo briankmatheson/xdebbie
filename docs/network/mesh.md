@@ -93,6 +93,7 @@ WireGuard link and keeps only `10.22.BOX.1`.
 | Port flags | peer | `isolated on` (tunnels never bridge to each other, so no loops), `mcast_flood` and `bcast_flood` on; `learning` and `flood` off in `derived` mode, on in `learn` |
 | Static FDB | peer, `derived` only | 17 entries: `52:54:00:23:PP:00` to `:0f` and `:fe` (the peer's bridge) |
 | nftables | box | `table inet xdebbie_mesh` drops Geneve arriving on any interface but the underlay (`firewall = true`) |
+| MAC fence | box | `table bridge xdebbie_fence` keeps copies of VMs off the bridge (`fence`, [below](#the-mac-fence)) |
 
 VNI and port must be the same on every box.
 
@@ -121,6 +122,60 @@ on box 0 may not reach a VM on box 1.
 learn VM MACs as they talk. If VMs on different boxes cannot reach each
 other, set `fdb = "learn"` on every box. Changing it on one box only gives
 you a mesh that works in one direction, which is a fun afternoon.
+
+## The MAC fence
+
+A VM's MAC comes from its id (`52:54:00:` plus the id's first three
+bytes), and a second copy of a VM has the same MAC and the same address as
+the first. Started by mistake on another box (xdebbie issue #64), it
+answers ARP for the real VM, takes its DHCP lease, and talks to the
+cluster as if it were the VM. The fence keeps such a copy off the overlay.
+
+Each box knows from its own store which VMs run on its hosts, and keeps
+`table bridge xdebbie_fence` on the overlay bridge. Frames are checked as
+they enter the bridge, before it learns or forwards them:
+
+| From | Source MAC | `fence = "log"` (default) | `fence = "drop"` |
+|---|---|---|---|
+| a tunnel (`gnv-bN`) | a VM the store places on this box | dropped | dropped |
+| a tunnel (`gnv-bN`) | the bridge MAC of a box other than N | dropped | dropped |
+| a local port (a VM tap) | not one of this box's VMs | logged | logged and dropped |
+
+So a copy of a VM, wherever it runs, cannot reach the box the VM belongs
+to; with `fence = "drop"` it cannot leave the box it runs on either. The
+local rule only logs by default, because a guest may send frames from MACs
+of its own (a nested bridge, a VRRP virtual MAC) that `drop` would cut
+off. Look for them, and switch to `drop` when there are none:
+
+```bash
+sudo journalctl -k -g xdebbie-fence
+sudo nft list table bridge xdebbie_fence
+```
+
+`fence = "off"` removes the table. Without a store (`--mesh-only`) there
+is no table.
+
+### VMs that move
+
+A VM that is starting, or moving between boxes, sends frames from a box
+whose store may not say so yet (a follower's store is up to 5 seconds
+behind the leader's). The fence lets it through both rules:
+
+- while the store says the VM is migrating to or from this box
+  (`migrate_to`);
+- when the leader says to expect it. Before a start, the box that runs
+  the VM is told to expect it. Before a live migration, the destination
+  is told first, through its agent (`POST /v1/agent/expect`); the
+  migration stops if it cannot be told. The source is told it is leaving.
+  Each expectation lasts until this box's store agrees (the VM is placed
+  here, or elsewhere), or 15 minutes.
+
+So the old copy of a VM that moved is fenced again as soon as the
+destination's store says the VM is its own: from then on frames from the
+old copy never reach it.
+
+The fence does not stop a copy from writing to a shared abe volume:
+exclusive volume claims are coming in abe.
 
 ## MTU
 
@@ -176,7 +231,8 @@ box makes no kernel changes at all. Each `ip`, `bridge` or `wg` command has
 Ownership is strict. A link is the mesh's only if its name is `gnv-bN` (no
 leading zeros, N up to 253) and its alias is `xdebbie-mesh/v1`. Anything
 else, such as a stray `gnv-b9` with no alias, is never touched; it shows as
-`NameConflict`. The only nftables table it touches is `inet xdebbie_mesh`.
+`NameConflict`. The only nftables tables it touches are `inet xdebbie_mesh`
+and `bridge xdebbie_fence`.
 
 The planned changes are counted by kind in `status.metrics`:
 `create_tunnel`, `delete_tunnel`, `set_alias`, `set_mtu`, `set_master`,
@@ -247,6 +303,10 @@ ONLY="M4 M8" KEEP=1 tests/mesh/run.sh
   `sudo ufw status` there must show `6081/udp on wg-flock ALLOW IN`.
 - If boxes are `Up` but VMs on different boxes cannot reach each other,
   then set `fdb = "learn"` on every box.
+- If a VM loses traffic and `journalctl -k -g xdebbie-fence` names its
+  MAC, then the fence does not count it as this box's: check
+  `xdctl vm ls` places it here, and that the box's store mirrors the
+  leader. Set `fence = "log"` while you look.
 - More: [The mesh is degraded](../reference/troubleshooting.md#the-mesh-is-degraded).
 
 ## Reference

@@ -9,8 +9,14 @@
 //! is seconds old, and every box holds the VM records its DHCP responder
 //! answers from (`[network] leader_only = false`).
 //!
-//! Hosts named in this box's own `[[hosts]]` are kept as configured here
-//! (local URI, local pool); the leader's view of them is the remote one.
+//! Hosts named in this box's own `[[hosts]]` are kept as this box seeded
+//! them; the leader's view of them is the remote one.
+//!
+//! Another box's record is never stored with a local libvirt URI and no
+//! agent (xdebbie#64): on the box that wrote it `qemu:///system` meant its
+//! own libvirt, here it would mean ours. [`sanitize`] rewrites such a
+//! record from that box's advertised API URL when discovery knows the box,
+//! and otherwise keeps it marked `unusable`, which the dispatcher refuses.
 
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -19,7 +25,10 @@ use serde::de::DeserializeOwned;
 use tracing::{info, warn};
 use xdebbie_core::{Host, LeaderRef, Vm, Volume};
 
-use crate::{config::Config, leader::Leadership, store::Store, token::Tokens};
+use crate::{
+    config::Config, leader::Leadership, libvirt::uri_is_local, registrar::UNUSABLE_LOCAL,
+    store::Store, token::Tokens,
+};
 
 const INTERVAL: Duration = Duration::from_secs(5);
 
@@ -79,10 +88,13 @@ impl Mirror {
             return Ok(false);
         }
         let mine: Vec<String> = self.cfg.hosts.iter().map(|h| h.name.clone()).collect();
+        let mut known = self.leadership.peers().await;
+        known.push(leader.clone());
         let cur = self.store.read().await;
         let mut next_hosts = BTreeMap::new();
         for h in hosts {
             if !mine.contains(&h.name) {
+                let h = sanitize(h, &known, uri_is_local);
                 next_hosts.insert(h.name.clone(), h);
             }
         }
@@ -123,5 +135,117 @@ impl Mirror {
         resp.json()
             .await
             .with_context(|| format!("GET {url}: parsing"))
+    }
+}
+
+/// Does a host record's name name this box? Case aside, and a bare name
+/// matches its own fully qualified form (`box0` and
+/// `box0.example.org`), since a `[[hosts]]` name and the hostname a box
+/// announces are written by different hands.
+fn names_box(record: &str, hostname: &str) -> bool {
+    let (a, b) = (record.to_ascii_lowercase(), hostname.to_ascii_lowercase());
+    let short = |s: &str| s.split('.').next().unwrap_or("").to_string();
+    a == b || ((!a.contains('.') || !b.contains('.')) && short(&a) == short(&b))
+}
+
+/// Another box's record as this box may store it (see the module notes).
+/// `is_local` is [`uri_is_local`], passed in for the tests.
+///
+/// A record with an agent, a remote URI, or a mark already is kept as is.
+/// An agentless record with a local URI becomes a portable one when the
+/// box it names is the leader or a peer discovery sees: that box's API
+/// URL as `agent` (the dispatcher drives it through that daemon) and
+/// `qemu+tls://` to the same address as `uri`. Otherwise it is kept,
+/// marked unusable, so nothing drives it until that box registers.
+pub fn sanitize(mut h: Host, known: &[LeaderRef], is_local: impl Fn(&str) -> bool) -> Host {
+    if h.agent.is_some() || h.unusable.is_some() || !is_local(&h.uri) {
+        return h;
+    }
+    let by = known.iter().find(|b| names_box(&h.name, &b.hostname));
+    let addr = by
+        .and_then(|b| reqwest::Url::parse(&b.api_url).ok())
+        .and_then(|u| u.host_str().map(str::to_string));
+    match (by, addr) {
+        (Some(b), Some(addr)) => {
+            info!(host = %h.name, agent = %b.api_url, "mirror: the leader's record of this host points at a local libvirt; using that box's own daemon (xdebbie#64)");
+            h.agent = Some(b.api_url.clone());
+            h.uri = format!("qemu+tls://{addr}/system");
+        }
+        _ => {
+            warn!(host = %h.name, uri = %h.uri, "mirror: another box's record points at a local libvirt and that box is not known here; marked unusable (xdebbie#64)");
+            h.unusable = Some(UNUSABLE_LOCAL.into());
+        }
+    }
+    h
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn host(name: &str, uri: &str, agent: Option<&str>) -> Host {
+        let mut h: Host =
+            serde_json::from_value(serde_json::json!({"name": name, "uri": uri})).unwrap();
+        h.agent = agent.map(String::from);
+        h
+    }
+
+    fn local(uri: &str) -> bool {
+        uri.contains(":///") || uri.contains("10.23.5.1")
+    }
+
+    fn leader() -> LeaderRef {
+        LeaderRef {
+            node_id: None,
+            hostname: "box0".into(),
+            api_url: "https://192.0.2.10:23443".into(),
+        }
+    }
+
+    /// xdebbie#64: the old leader's own record, `qemu:///system` and no
+    /// agent, is stored here as that box's daemon, never as "ours".
+    #[test]
+    fn the_leaders_local_record_is_rewritten_from_its_advertised_agent() {
+        let h = sanitize(
+            host("box0.example.org", "qemu:///system", None),
+            &[leader()],
+            local,
+        );
+        assert_eq!(h.agent.as_deref(), Some("https://192.0.2.10:23443"));
+        assert_eq!(h.uri, "qemu+tls://192.0.2.10/system");
+        assert!(h.unusable.is_none());
+    }
+
+    /// Nobody this box knows has that name: the record stays, marked, and
+    /// the dispatcher refuses it (agent.rs).
+    #[test]
+    fn an_unknown_boxs_local_record_is_marked_unusable() {
+        for uri in ["qemu:///system", "qemu+tls://10.23.5.1/system"] {
+            let h = sanitize(host("box9", uri, None), &[leader()], local);
+            assert_eq!(h.unusable.as_deref(), Some(UNUSABLE_LOCAL), "{uri}");
+            assert!(h.agent.is_none());
+            assert_eq!(h.uri, uri);
+        }
+    }
+
+    #[test]
+    fn portable_and_remote_records_are_kept() {
+        let portable = host(
+            "box0",
+            "qemu+tls://10.23.0.1/system",
+            Some("https://box0:23443"),
+        );
+        assert_eq!(sanitize(portable.clone(), &[leader()], local), portable);
+        let ssh = host("srv5", "qemu+ssh://xdebbie@srv5/system", None);
+        assert_eq!(sanitize(ssh.clone(), &[leader()], local), ssh);
+    }
+
+    #[test]
+    fn names_match_with_or_without_the_domain() {
+        assert!(names_box("box0.example.org", "box0"));
+        assert!(names_box("Box0", "box0.example.org"));
+        assert!(names_box("a.example.org", "a.example.org"));
+        assert!(!names_box("a.example.org", "a.example.net"));
+        assert!(!names_box("box5", "box0"));
     }
 }

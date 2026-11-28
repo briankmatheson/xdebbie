@@ -286,32 +286,72 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         std::process::exit(if bad == 0 { 0 } else { 1 });
     }
 
-    // Second chance for libvirt autostart: domains whose disks weren't ready
-    // when libvirtd came up (LVM thin pool inactive after reboot) are started
-    // now that storage has been activated.
-    for h in &cfg.hosts {
-        match hv.start_autostart_domains(h).await {
-            Ok(0) => {}
-            Ok(n) => tracing::info!("started {} autostart domain(s) on {}", n, h.name),
-            Err(e) => tracing::warn!("checking autostart domains on {}: {:#}", h.name, e),
-        }
+    // Resolve listen address once: explicit config > default-route IP > loopback.
+    let listen = cfg.effective_listen();
+    let api_url = cfg.advertise_url(listen);
+
+    // This box's own records go into its store as every other box must see
+    // them (qemu+tls to its libvirtd, this daemon as agent), the leader's
+    // included; a record of another box that still says "this machine's
+    // libvirt" is marked unusable (registrar.rs, xdebbie#64).
+    let store = store::Store::open(cfg.state_file.clone()).unwrap_or_else(|e| fatal_config(e));
+    let own = registrar::own_records(&cfg, &api_url);
+    let seeded = store
+        .update(|s| registrar::seed_own_records(s, own))
+        .await?;
+    for n in &seeded.rewritten {
+        info!(host = %n, "store: this box's record rewritten as other boxes must see it (xdebbie#64)");
+    }
+    for n in &seeded.marked {
+        tracing::warn!(host = %n, "store: another box's record points at a local libvirt with no agent; marked unusable until that box registers (xdebbie#64)");
     }
 
-    let store = store::Store::open(cfg.state_file.clone()).unwrap_or_else(|e| fatal_config(e));
-    let seeds = cfg.hosts.clone();
-    store
-        .update(|s| {
-            for mut h in seeds {
-                if let Some(old) = s.hosts.get(&h.name) {
-                    h.capacity = old.capacity;
-                    h.abe_capacity = old.abe_capacity.clone();
-                    h.last_seen = old.last_seen;
-                    h.cordoned |= old.cordoned;
-                }
-                s.hosts.insert(h.name.clone(), h);
+    // The MAC fence (mesh/fence.rs) learns who owns which VM from this
+    // box's store: now, before the mesh's first pass, then every 2 s.
+    let mine: Vec<String> = cfg.hosts.iter().map(|h| h.name.clone()).collect();
+    mesh.set_fence_ownership(mesh::fence::Ownership::of(
+        store.read().await.vms.values(),
+        &mine,
+    ));
+    {
+        let (store, mesh) = (store.clone(), mesh.clone());
+        tokio::spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                let own = mesh::fence::Ownership::of(store.read().await.vms.values(), &mine);
+                mesh.set_fence_ownership(own);
             }
-        })
-        .await?;
+        });
+    }
+    let fence: agent::FenceHook = {
+        let mesh = mesh.clone();
+        Arc::new(move |mac: &str, why| mesh.fence_expect(mac, why))
+    };
+
+    // Second chance for libvirt autostart: domains whose disks weren't ready
+    // when libvirtd came up (LVM thin pool inactive after reboot) are started
+    // now that storage has been activated. Never a domain the store places
+    // on another host: that is a second copy of a VM running elsewhere
+    // (xdebbie#64).
+    {
+        let st = store.read().await;
+        for h in &cfg.hosts {
+            let elsewhere: std::collections::HashMap<String, String> = st
+                .vms
+                .values()
+                .filter_map(|v| {
+                    let on = v.host.as_deref()?;
+                    (on != h.name && v.migrate_to.as_deref() != Some(&h.name))
+                        .then(|| (v.domain_ref(), on.to_string()))
+                })
+                .collect();
+            match hv.start_autostart_domains(h, &elsewhere).await {
+                Ok(0) => {}
+                Ok(n) => tracing::info!("started {} autostart domain(s) on {}", n, h.name),
+                Err(e) => tracing::warn!("checking autostart domains on {}: {:#}", h.name, e),
+            }
+        }
+    }
 
     // Addresses DNS names are reserved (`[network] reserve_from_dns`): the
     // last good set from disk now, before any allocation; a fresh transfer
@@ -342,14 +382,10 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
 
     let token = load_token(&cfg).unwrap_or_else(|e| fatal_config(e));
 
-    // Resolve listen address once: explicit config > default-route IP > loopback.
-    let listen = cfg.effective_listen();
-
     // Discovery and election (docs/compute/leader.md). The leader runs the
     // reconciler and answers cluster routes; followers forward to it.
     // No discovery (disabled, or no multicast) means this box decides.
     let hostname = leader::local_hostname();
-    let api_url = cfg.advertise_url(listen);
     // The election prefers the box whose store holds the VMs; keep that
     // number current (the leader's store moves while it leads).
     let vm_count = Arc::new(std::sync::atomic::AtomicUsize::new(
@@ -413,6 +449,8 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         http: cfg.http_client(std::time::Duration::from_secs(1800)),
         tokens: token.clone(),
         me: api_url.clone(),
+        link: None,
+        fence: Some(fence.clone()),
     });
     let abe_ledger: reconcile::AbeLedger = Arc::default();
     let rec = reconcile::Reconciler {
@@ -422,6 +460,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         mesh: Some(mesh.clone()),
         leadership: leadership.clone(),
         abe_ledger: abe_ledger.clone(),
+        fence: Default::default(),
     };
     tokio::spawn(rec.run());
     tokio::spawn(mesh.clone().run());
@@ -524,6 +563,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         agent: Some(agent::AgentApi {
             hv,
             cfg: cfg.clone(),
+            fence: Some(fence),
         }),
         settings: Some(settings),
         client_config: Some(Arc::new(client_config::ClientConfigCtl::new(&cfg))),

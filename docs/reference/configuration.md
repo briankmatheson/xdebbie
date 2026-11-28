@@ -67,7 +67,7 @@ Rules that apply to the whole file:
 | `qemu_img` | string | `"qemu-img"` | commented out | The `qemu-img` binary, for ABE disks. |
 | `nvme_sys` | string | `"/sys/class/nvme"` | commented out | sysfs directory listing NVMe controllers. |
 | `seed_command` | array of strings | `["cloud-localds", "--network-config={net}", "--vendor-data={vendor}", "{out}", "{user}", "{meta}"]` | commented out | Builds the NoCloud seed ISO. `{out}`, `{user}`, `{meta}`, `{net}` and `{vendor}` are replaced with file paths. |
-| `enable_discovery` | boolean | `false` | `false` | Multicast discovery and leader election. See [Discovery](../network/discovery.md) and [The leader](../compute/leader.md). `PUT /v1/settings` changes it at runtime. Off, every box leads alone. On, there is no fence yet: a box that stops hearing the leader leads alone within about 15 seconds, and two boxes have no majority, so both can start the same VMs (xdebbie issue #64). |
+| `enable_discovery` | boolean | `false` | `false` | Multicast discovery and leader election. See [Discovery](../network/discovery.md) and [The leader](../compute/leader.md). `PUT /v1/settings` changes it at runtime. Off, every box leads alone. On, a box that stops hearing the leader leads alone within about 15 seconds; it then drives only hosts it reaches itself and places no VM without a majority ([Partitions](../compute/leader.md#partitions)). |
 | `api_overrides_configfile` | boolean | `true` | commented out | `true`: what the API saved (`settings.json`, `mesh.json`, `client-config.json`) beats this file at start. `false`: this file wins at start, and an API change lasts until the next start. See [Where settings come from](settings-sources.md). |
 | `multicast_addr` | address:port | `"239.0.0.42:23442"` | commented out | Discovery group and port. |
 | `discovery_accept_unsigned` | boolean | `false` | commented out | Also hear unsigned discovery messages. Set it only while a rolling upgrade still has daemons older than signed discovery. |
@@ -120,6 +120,7 @@ the first `[[hosts]]` entry. See [The mesh](../network/mesh.md).
 | `mtu` | `"auto"` or integer | `"auto"` | Overlay MTU. `auto` is the underlay MTU minus 50. A fixed value must be at least 1280. |
 | `fdb` | `"derived"` or `"learn"` | `"derived"` | `derived` installs static FDB entries from the MAC scheme; `learn` lets the bridge learn. |
 | `firewall` | boolean | `true` | Install the `inet xdebbie_mesh` nftables table that drops Geneve arriving on any interface but the underlay. |
+| `fence` | `"off"`, `"log"` or `"drop"` | `"log"` | The [MAC fence](../network/mesh.md#the-mac-fence). Not `off`: frames from a tunnel carrying the MAC of a VM that runs here, or another box's bridge MAC, are dropped. `log` logs frames from local VMs with a MAC that is not one of this box's VMs; `drop` also drops them. |
 | `probe_interval_ms` | integer | `1000` | Peer probe interval. |
 | `probe_timeout_ms` | integer | `800` | Upper bound on a probe's wait. |
 | `probe_down_after` | integer | `3` | Failed probes before a peer is `Down`. |
@@ -206,6 +207,7 @@ is how the API spells it.
 | `abe_max_metadata_percent` | float | `80.0` | not written | The same for thin metadata. |
 | `cordoned` | boolean | `false` | not written | No new VMs. Usually set with `xdctl host cordon`. |
 | `agent` | URL | unset | not written | API URL of the xdebbied on that host. Set by that daemon when it registers; do not set it by hand. |
+| `unusable` | string | unset | not written | Why no box may drive this record. Set by a follower's mirror on another box's record that says `qemu:///system` with no agent ([Which box may drive a host](../compute/leader.md#which-box-may-drive-a-host)); cleared when that box registers. Do not set it by hand. |
 
 The daemon fills `capacity`, `last_seen` and `abe_capacity` itself. They
 are accepted in the file but overwritten.

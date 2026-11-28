@@ -14,6 +14,13 @@
 //! VM record ([`xdebbie_core::Disk`]): server, traddr, port, id. The host
 //! that attaches a volume need not be the host whose ABE owns it, which is
 //! what makes these disks migratable.
+//!
+//! Not yet here: exclusive claims (abe#22, for xdebbie#64). abe will admit
+//! one holder per volume, with an epoch, and cut the old holder's
+//! connections when a new one is admitted. Until xdebbied asks for that
+//! claim (a follow-up; see the TODOs in libvirt.rs `refresh_endpoints`,
+//! `prepare_disks` and `attach_volume`), nothing on the abe side stops a
+//! second copy of a VM from connecting to the same volume.
 
 use anyhow::{Context, Result, anyhow, bail};
 use serde::Deserialize;

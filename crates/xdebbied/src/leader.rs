@@ -75,6 +75,11 @@ impl Leadership {
         }
     }
 
+    /// This box, as it is announced.
+    pub fn me(&self) -> &LeaderRef {
+        &self.me
+    }
+
     pub fn is_standalone(&self) -> bool {
         self.cluster.is_none()
     }

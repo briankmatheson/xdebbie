@@ -78,6 +78,12 @@ from source to destination. Base images exist on every host, so only the
 VM's overlay disk, data disk and seed travel: xdebbied creates them on the
 destination first, and deletes them from the source after success.
 
+Before it starts, the leader tells the destination's
+[MAC fence](../network/mesh.md#vms-that-move) to expect the VM, and the
+source that it is leaving, so the VM's frames pass on both boxes while
+their stores catch up. Once the destination's store says the VM is its
+own, frames carrying the VM's MAC from any other box are dropped there.
+
 ## Kubernetes nodes
 
 For VMs that are Cluster API Machines, prefer `kubectl drain` on the node
@@ -92,6 +98,8 @@ a host dies, so it is worth using when it has not.
   closed between the hosts, or they cannot resolve each other.
 - If it says *live migration of abe-backed VMs is not supported yet*, then
   it is not.
+- If it says *destination NAME did not open its MAC fence*, then the
+  leader could not reach the destination's daemon; nothing was moved.
 
 ## Reference
 
