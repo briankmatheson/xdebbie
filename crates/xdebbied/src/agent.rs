@@ -882,6 +882,51 @@ mod tests {
     }
 
     /// A host whose agent is this box, or that has none, is driven locally.
+    /// xdebbie issue #64 (2026-11-28): a two-box cluster ran duplicates of the
+    /// leader's seven VMs on the other box. The first leader (box0) never
+    /// registers itself, so its own record stays as its config wrote it:
+    /// `qemu:///system`, no agent. Every follower mirrors that record as it
+    /// is. When box5 then won an election (box0's heartbeats were lost while
+    /// box5 thrashed on memory), its Dispatch drove "box0" directly, and
+    /// `qemu:///system` on box5 is box5's own libvirt: box0's VMs were
+    /// provisioned and started there, beside the real ones on box0.
+    ///
+    /// A host record that means "this machine's libvirt" but names another
+    /// box must never reach the local hypervisor. Ignored until the fix
+    /// lands; run it with `cargo test -p xdebbied -- --ignored split_brain`.
+    #[tokio::test]
+    #[ignore = "xdebbie#64: a mirrored agentless qemu:///system record of another box is driven locally"]
+    async fn split_brain_another_boxs_local_record_is_never_driven_here() {
+        let local = Arc::new(Fake::default());
+        // box5, as simplyaviary was: its own [[hosts]] entry only
+        let d = Dispatch {
+            local: local.clone(),
+            cfg: Arc::new(
+                toml::from_str(
+                    "state_file = 'unused'\n[[hosts]]\nname = 'box5'\nuri = 'qemu:///system'",
+                )
+                .unwrap(),
+            ),
+            http: reqwest::Client::new(),
+            tokens: None,
+            me: "https://box5:23443".into(),
+        };
+        // box0's record as box5 mirrored it from box0 (the old leader)
+        let box0 = host("box0", "qemu:///system", None);
+        let v = vm("eyrie-5");
+        let provisioned = d.provision(&box0, &v).await;
+        let started = d.start(&box0, &v).await;
+        let calls = local.calls.lock().unwrap().clone();
+        assert!(
+            calls.is_empty(),
+            "box0's VM reached box5's own libvirt: {calls:?}"
+        );
+        assert!(
+            provisioned.is_err() && started.is_err(),
+            "driving box0 from box5 must be refused, not done here"
+        );
+    }
+
     #[tokio::test]
     async fn own_and_agentless_hosts_stay_local() {
         let local = Arc::new(Fake::default());
