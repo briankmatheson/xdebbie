@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.24.0] - 2026-11-28
+
 ### Changed
 - The configuration `xdebbied bootstrap` writes is redone. Every key the
   daemon reads is in it, set or commented out with its default, grouped:
