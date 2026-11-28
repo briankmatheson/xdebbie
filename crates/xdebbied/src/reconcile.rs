@@ -12,9 +12,9 @@
 //! not one of its own `[[hosts]]` counts as reachable only once this
 //! leader's own inventory call reached it, within `host_stale_secs`; until
 //! then its VMs are only marked `host X unreachable`. And it places no
-//! Pending VM unless it has heard more than half the cluster's boxes that
-//! way: in a two-box cluster cut in two, both halves lead, and neither
-//! places anything, so no VM is placed twice.
+//! Pending VM unless its latest inventory pass reached more than half the
+//! cluster's boxes: in a two-box cluster cut in two, both halves lead, and
+//! neither places anything, so no VM is placed twice.
 
 use std::{
     collections::BTreeMap,
@@ -92,11 +92,28 @@ pub struct Reconciler<H> {
 #[derive(Default)]
 pub struct Fence {
     heard: Mutex<BTreeMap<String, tokio::time::Instant>>,
+    /// When the latest inventory pass began.
+    pass: Mutex<Option<tokio::time::Instant>>,
 }
 
 impl Fence {
     fn clear(&self) {
         self.heard.lock().unwrap_or_else(|e| e.into_inner()).clear();
+        *self.pass.lock().unwrap_or_else(|e| e.into_inner()) = None;
+    }
+    fn begin_pass(&self) {
+        *self.pass.lock().unwrap_or_else(|e| e.into_inner()) = Some(tokio::time::Instant::now());
+    }
+    /// Did the latest inventory pass reach `host`?
+    fn heard_this_pass(&self, host: &str) -> bool {
+        let Some(pass) = *self.pass.lock().unwrap_or_else(|e| e.into_inner()) else {
+            return false;
+        };
+        self.heard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host)
+            .is_some_and(|t| *t >= pass)
     }
     fn hear(&self, host: &str) {
         self.heard
@@ -253,9 +270,13 @@ impl<H: Hypervisor> Reconciler<H> {
                 || self.fence.heard_within(&h.name, self.cfg.host_stale_secs))
     }
 
-    /// `Err(why)` when this leader has not heard more than half of the
-    /// boxes it knows of within `host_stale_secs`: placing a VM then could
-    /// place it a second time on the other side of a partition.
+    /// `Err(why)` when this leader's latest inventory pass (the one just
+    /// before scheduling) did not reach more than half of the boxes it
+    /// knows of: placing a VM then could place it a second time on the
+    /// other side of a partition. Not `host_stale_secs`: the other side
+    /// elects a leader of its own 5 s after a cut, and a leader that
+    /// counted boxes heard up to a minute ago kept placing that long
+    /// (churn_tests::regress::cut_off_leader_places_nothing).
     fn quorum(&self, hosts: &BTreeMap<String, Host>) -> Result<(), String> {
         if self.leadership.is_standalone() {
             return Ok(());
@@ -264,9 +285,7 @@ impl<H: Hypervisor> Reconciler<H> {
         let all = boxes(hosts, &me);
         let heard: BTreeMap<String, Host> = hosts
             .iter()
-            .filter(|(_, h)| {
-                self.is_mine(h) || self.fence.heard_within(&h.name, self.cfg.host_stale_secs)
-            })
+            .filter(|(_, h)| self.is_mine(h) || self.fence.heard_this_pass(&h.name))
             .filter(|(_, h)| h.unusable.is_none())
             .map(|(n, h)| (n.clone(), h.clone()))
             .collect();
@@ -489,6 +508,7 @@ impl<H: Hypervisor> Reconciler<H> {
     }
 
     async fn inventory(&self) -> anyhow::Result<()> {
+        self.fence.begin_pass();
         let hosts: Vec<Host> = self.store.read().await.hosts.into_values().collect();
         let res = join_all(hosts.iter().map(|h| async {
             (
@@ -570,7 +590,14 @@ impl<H: Hypervisor> Reconciler<H> {
                         &hosts,
                         &vms,
                         policy,
-                        |h| self.healthy(h),
+                        // Only onto a host this pass reached: a host heard up to
+                        // host_stale_secs ago may be cut off now, and the VM
+                        // would sit Provisioning there while the other side
+                        // places it too (churn_tests sweep seed 1847).
+                        |h| {
+                            self.healthy(h)
+                                && (self.is_mine(h) || self.fence.heard_this_pass(&h.name))
+                        },
                         Some(id),
                         &inflight,
                         self.cfg.max_vms_per_box,
@@ -782,11 +809,15 @@ impl<H: Hypervisor> Reconciler<H> {
 
 /// Retry pauses for volume attaches that keep failing: 5 s after the first
 /// failure, doubling to 5 min, forgotten on success. In memory: a restart
-/// tries everything once more straight away.
+/// tries everything once more straight away. Keyed by volume id, shared by
+/// every reconciler in the process.
 mod attach_backoff {
     use std::collections::HashMap;
     use std::sync::{Mutex, OnceLock};
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
+    // tokio's clock (the real one outside a paused test runtime), so the
+    // simulated cluster's paused time drives the pauses too.
+    use tokio::time::Instant;
 
     const FIRST: Duration = Duration::from_secs(5);
     const MAX: Duration = Duration::from_secs(300);

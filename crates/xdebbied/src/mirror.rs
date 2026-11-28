@@ -38,6 +38,9 @@ pub struct Mirror {
     pub leadership: Leadership,
     pub http: reqwest::Client,
     pub tokens: Option<Arc<Tokens>>,
+    /// Carries the GETs instead of HTTP when set (agent.rs); `None` in
+    /// the daemon.
+    pub link: Option<crate::agent::HttpLink>,
 }
 
 impl Mirror {
@@ -143,6 +146,18 @@ impl Mirror {
 
     async fn get<T: DeserializeOwned>(&self, leader: &LeaderRef, path: &str) -> Result<T> {
         let url = format!("{}{path}", leader.api_url.trim_end_matches('/'));
+        if let Some(link) = &self.link {
+            let (code, body) = link(reqwest::Method::GET, url.clone(), vec![])
+                .await
+                .with_context(|| format!("GET {url}"))?;
+            if !(200..300).contains(&code) {
+                bail!(
+                    "GET {url}: {code}: {}",
+                    String::from_utf8_lossy(&body).trim()
+                );
+            }
+            return serde_json::from_slice(&body).with_context(|| format!("GET {url}: parsing"));
+        }
         let mut r = self.http.get(&url);
         if let Some(t) = &self.tokens {
             r = r.bearer_auth(t.get().await.current);

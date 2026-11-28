@@ -108,6 +108,9 @@ datagram and drops any that do not verify:
 `crates/xdebbied/src/discovery/sim.rs` runs real engines on a simulated LAN
 with a paused clock; `sim_tests.rs` holds the scenarios (signing, replay,
 clock skew, elections, partitions, bootstrap's listen).
+Boxes dropping off and coming back under workload are regressed in
+`crates/xdebbied/src/churn_tests/`
+([Testing churn](../compute/leader.md#testing-churn)).
 `XDEBBIE_SIM_TRACE=1` prints every box's log in simulated time. Tests that
 need the real network are ignored unless asked for:
 `XDEBBIE_TEST_MULTICAST=1` (multicast loopback, 23442/udp open) and

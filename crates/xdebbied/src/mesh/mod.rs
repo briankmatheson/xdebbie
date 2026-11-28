@@ -443,6 +443,22 @@ impl MeshManager {
         self.trigger();
     }
 
+    /// What the fence is built from now: who owns which MAC (as last set)
+    /// and the expectations that have not lapsed (churn_tests).
+    #[cfg(test)]
+    pub fn fence_inputs(&self) -> (Option<fence::Ownership>, fence::Expected) {
+        let own = self.fence_own.lock().unwrap().clone();
+        let expected = self
+            .fence_expected
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(_, (_, at))| at.elapsed() <= fence::EXPECT_TTL)
+            .map(|(m, (w, _))| (m.clone(), *w))
+            .collect();
+        (own, expected)
+    }
+
     /// The fence table as it should be now, if any.
     fn fence_wanted(&self, spec: &MeshSpec) -> Option<String> {
         let own = self.fence_own.lock().unwrap().clone()?;
