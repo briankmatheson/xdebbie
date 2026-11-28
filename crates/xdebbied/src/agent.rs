@@ -869,7 +869,7 @@ mod tests {
         async fn prepare_disks(&self, h: &Host, _: &Vm, disks: &mut Vec<Disk>) -> Result<()> {
             self.log(h, "prepare_disks");
             let d: Disk = serde_json::from_value(serde_json::json!({
-                "role": "root", "server": "https://10.22.1.1:443", "traddr": "10.22.1.1", "port": "4420",
+                "role": "root", "server": "https://10.22.1.1:2", "traddr": "10.22.1.1", "port": "4420",
                 "id": "0123456789abcdef0123456789abcdef", "bytes": 1u64 << 30, "populated": true
             }))
             .unwrap();
@@ -974,7 +974,7 @@ mod tests {
         // trait default and every host's capacity went stale)
         assert_eq!(d.abe_utilization(&h).await.unwrap(), None);
         let mut with_abe = h.clone();
-        with_abe.abe = Some("https://10.22.1.1:443".into());
+        with_abe.abe = Some("https://10.22.1.1:2".into());
         let abe = d.abe_utilization(&with_abe).await.unwrap().unwrap();
         assert!(abe.thin && abe.tls && abe.bytes == 100 << 30);
         assert_eq!(d.state(&h, &v).await.unwrap(), None);
@@ -989,7 +989,7 @@ mod tests {
         let dst = host("box2", "qemu+tls://192.0.2.2/system", None);
         d.migrate(&h, &dst, &v).await.unwrap();
         let vol: Volume = serde_json::from_value(serde_json::json!({
-            "id": "fedcba9876543210fedcba9876543210", "name": "data", "server": "https://10.22.1.1:443",
+            "id": "fedcba9876543210fedcba9876543210", "name": "data", "server": "https://10.22.1.1:2",
             "traddr": "10.22.1.1", "port": "4420", "bytes": 1u64 << 30,
             "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"
         }))

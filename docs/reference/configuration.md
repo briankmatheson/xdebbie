@@ -201,7 +201,7 @@ is how the API spells it.
 | `mem_overcommit` | float | `1.0` | `1.0` | Memory overcommit ratio. Keep it at `1.0`: above it, VMs can be promised more memory than the box has, and when they use it the kernel's OOM killer kills whole VMs (xdebbie issue #64). |
 | `reserved_cpus` | integer | `2` | `2` | CPUs held back for the host. |
 | `reserved_memory_mib` | integer | `4096` | the larger of 2048 and 15% of the box's memory, rounded up to 256 (2560 on 16 GiB, 9984 on 64 GiB) | Memory held back for the host's kernel, libvirt, xdebbied, abe and page cache, MiB. Raise it if the box runs anything else. |
-| `abe` | URL | unset | not written | This host's ABE API, for example `https://10.22.0.1:443`. Needed for `storage = abe` VMs. |
+| `abe` | URL | unset | not written | This host's ABE API, for example `https://10.22.0.1:2`. Needed for `storage = abe` VMs. |
 | `abe_overcommit` | float | `1.0` | not written | Thin pools: promised bytes may reach pool size times this. |
 | `abe_max_data_percent` | float | `85.0` | not written | Refuse new ABE volumes above this pool data fill. |
 | `abe_max_metadata_percent` | float | `80.0` | not written | The same for thin metadata. |

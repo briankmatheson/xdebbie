@@ -402,7 +402,7 @@ enum HostCmd {
         no_control_plane: bool,
         #[arg(long, default_value_t = 4.0)]
         cpu_overcommit: f64,
-        /// ABE API on this host (e.g. https://10.22.0.1:443) for `--storage abe` VMs.
+        /// ABE API on this host (e.g. https://10.22.0.1:2) for `--storage abe` VMs.
         #[arg(long)]
         abe: Option<String>,
         #[arg(long, default_value_t = 4096)]

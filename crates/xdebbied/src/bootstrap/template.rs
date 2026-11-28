@@ -569,7 +569,7 @@ mod tests {
             lines: vec![
                 live("name", s("a"), ""),
                 live("cpu_overcommit", "2.0", ""),
-                example("abe", s("https://10.22.0.1:443"), ""),
+                example("abe", s("https://10.22.0.1:2"), ""),
             ],
             ..Block::default()
         };
@@ -638,7 +638,7 @@ box = 2
 [[hosts]]
 name = "a"
 cpu_overcommit = 1
-abe = "https://10.22.0.1:443"
+abe = "https://10.22.0.1:2"
 [[hosts]]
 name = "b"
 "#,

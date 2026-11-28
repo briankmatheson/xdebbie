@@ -765,11 +765,11 @@ fn hosts_block(
     ));
     lines.extend(comments(
         "abe disks (docs/storage/abe.md): this host's abe API, on the\n\
-         underlay. abe listens on port 443 unless ABE_LISTEN says otherwise.",
+         underlay. abe listens on port 2 unless ABE_LISTEN says otherwise.",
     ));
     lines.push(example(
         "abe",
-        s(&format!("https://10.22.{box_id}.1:443")),
+        s(&format!("https://10.22.{box_id}.1:2")),
         "",
     ));
     lines.push(default(
@@ -2040,10 +2040,9 @@ cpu_overcommit = 4.0
 
     #[test]
     fn the_example_is_a_real_box_in_the_template() {
-        // abe listens on 443 (abe's ABE_LISTEN default); the real file's `:2`
-        // was a typo
-        let old = BOX5_BEFORE.replace("https://10.22.5.1:2\"", "https://10.22.5.1:443\"");
-        let old = crate::bootstrap::template::parse_old(&old).unwrap();
+        // the real file's `abe = "https://10.22.5.1:2"` is right: abe's API
+        // port is 2 (its ABE_LISTEN default)
+        let old = crate::bootstrap::template::parse_old(BOX5_BEFORE).unwrap();
         let (t, report) = carry(
             &old,
             &box5_template(),
@@ -2067,7 +2066,7 @@ cpu_overcommit = 4.0
             toml::from_str(&have).unwrap_or_else(|e| panic!("{e}\n{have}"));
         cfg.network.as_ref().unwrap().validate().unwrap();
         assert!(cfg.enable_discovery);
-        assert_eq!(cfg.hosts[0].abe.as_deref(), Some("https://10.22.5.1:443"));
+        assert_eq!(cfg.hosts[0].abe.as_deref(), Some("https://10.22.5.1:2"));
         assert_eq!(cfg.hosts[0].failure_domain, "box5");
         assert_eq!(cfg.mesh_config().box_id, 5);
         assert!(!have.contains("kept from the previous file"));

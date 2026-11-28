@@ -95,7 +95,7 @@ pub struct StorageFw {
     pub bridge: String,
     /// `[network] storage_cidr`, e.g. `10.24.0.0/16`.
     pub net: String,
-    /// abe's API port(s), from the hosts' `abe` URLs (443 when unset).
+    /// abe's API port(s), from the hosts' `abe` URLs (2, abe's default, when unset).
     pub abe_api_ports: Vec<u16>,
 }
 
@@ -169,7 +169,7 @@ impl FirewallSpec {
                 abe_api_ports.sort();
                 abe_api_ports.dedup();
                 if abe_api_ports.is_empty() {
-                    abe_api_ports.push(443);
+                    abe_api_ports.push(2);
                 }
                 Some(StorageFw {
                     bridge,

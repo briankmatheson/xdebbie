@@ -247,8 +247,8 @@ reserved_cpus = 2
 mem_overcommit = 1.0
 reserved_memory_mib = 2048
 # abe disks (docs/storage/abe.md): this host's abe API, on the
-# underlay. abe listens on port 443 unless ABE_LISTEN says otherwise.
-abe = "https://10.22.5.1:443"
+# underlay. abe listens on port 2 unless ABE_LISTEN says otherwise.
+abe = "https://10.22.5.1:2"
 # abe_overcommit = 1.0              # thin pools: promised / pool size
 # abe_max_data_percent = 85.0       # no new abe disks above
 # abe_max_metadata_percent = 80.0

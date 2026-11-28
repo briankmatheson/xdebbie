@@ -23,7 +23,9 @@ The examples use box 0, underlay address `10.22.0.1`. On box N use
 ## Set up abe on a host
 
 1. Install abe and tell it which volume group to use and to listen on the
-   underlay address only. It reuses the box's cluster certificate, so it
+   underlay address (other boxes reach it there) and on its own loopback
+   default `10.222.222.0:2` (abe adds that address to `lo`; only this
+   box can reach it). It reuses the box's cluster certificate, so it
    admits only boxes enrolled in the cluster:
 
    ```bash
@@ -33,7 +35,7 @@ The examples use box 0, underlay address `10.22.0.1`. On box N use
    ABE_THIN_POOL=THIN_POOL
    ABE_TRADDR=10.22.0.1
    ABE_ADVERTISE=10.22.0.1
-   ABE_LISTEN=10.22.0.1:443
+   ABE_LISTEN=10.222.222.0:2,10.22.0.1:2
    ABE_TLS_CERT=/etc/xdebbie/api-cert.pem
    ABE_TLS_KEY=/etc/xdebbie/api-key.pem
    ABE_TLS_CA=/etc/xdebbie/api-ca.pem
@@ -62,7 +64,7 @@ The examples use box 0, underlay address `10.22.0.1`. On box N use
 
    ```bash
    sudo ufw allow in on wg-flock proto tcp from 10.22.0.0/16 to any port 23000:23999 comment 'abe nvme/tcp'
-   sudo ufw allow in on wg-flock proto tcp from 10.22.0.0/16 to any port 443 comment 'abe api'
+   sudo ufw allow in on wg-flock proto tcp from 10.22.0.0/16 to any port 2 comment 'abe api'
    ```
 
 4. Tell xdebbied: add one line to this box's `[[hosts]]` entry in
@@ -72,7 +74,7 @@ The examples use box 0, underlay address `10.22.0.1`. On box N use
    [[hosts]]
    name = "box0"
    # ...the lines bootstrap wrote...
-   abe = "https://10.22.0.1:443"
+   abe = "https://10.22.0.1:2"
    ```
 
    ```bash
@@ -102,10 +104,10 @@ be promised) and `TLS yes`. `xdctl vm describe demo` lists the VM's
 
    ```json
    "disks": [
-     {"role": "root", "server": "https://10.22.0.1:443", "traddr": "10.22.0.1",
+     {"role": "root", "server": "https://10.22.0.1:2", "traddr": "10.22.0.1",
       "port": "23000", "id": "3f2c...", "bytes": 10737418240, "populated": true,
       "origin": "b7e1..."},
-     {"role": "data", "server": "https://10.22.0.1:443", "traddr": "10.22.0.1",
+     {"role": "data", "server": "https://10.22.0.1:2", "traddr": "10.22.0.1",
       "port": "23001", "id": "9a01...", "bytes": 107374182400, "populated": true}
    ]
    ```
@@ -191,7 +193,7 @@ the emptier pool.
 
 ```toml
 [[hosts]]
-abe = "https://10.22.1.1:443"
+abe = "https://10.22.1.1:2"
 abe_overcommit = 1.0
 abe_max_data_percent = 85.0
 abe_max_metadata_percent = 80.0
