@@ -49,7 +49,19 @@ node accepts the new one ([Rotate the token](../compute/security.md#rotate-the-t
 ## Settings
 
 This box's runtime switches, applied in place (no restart) and kept in
-`settings.json` beside `state_file`, which overrides `xdebbied.toml`.
+`settings.json` beside `state_file`. Which wins at start is
+`api_overrides_configfile` in `xdebbied.toml`: `true` (the default) lets
+`settings.json` override the file, `false` lets the file win, so a `PUT`
+lasts only until the next start. When the two disagree, the start logs a
+warning naming both values and the one in use. The same goes for
+`mesh.json` and `client-config.json`:
+[Where settings come from](settings-sources.md).
+
+`GET /v1/config/sources` (*box-local*, the cluster token or a cluster
+certificate) says where each came from at start: `{api_overrides_configfile,
+files: [{which, path, present, in_effect, section, api, problem?, differs:
+[{key, toml, saved}]}]}`, for `settings`, `mesh` and `clients`. `xdctl
+config sources` prints it.
 
 ```text
 GET /v1/settings   -> {"mesh_routed": false, "discovery": false}

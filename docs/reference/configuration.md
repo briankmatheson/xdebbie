@@ -14,11 +14,14 @@ Rules that apply to the whole file:
   xdebbied` names the key.
 - **Defaults below are the daemon's.** Where bootstrap writes a different
   value, the "Bootstrap writes" column says so.
-- **Runtime overrides.** Two files beside `state_file` take precedence over
-  this one once they exist: `settings.json` (from `PUT /v1/settings`) for
-  `enable_discovery` and `[network] mesh_routed`, and `mesh.json` (from
-  `PUT /v1/mesh`) for the whole `[mesh]` table. `client-config.json` (from
-  `PUT /v1/client-config`) overrides `[clients]`.
+- **The API's files win by default.** Three files beside `state_file`
+  take precedence over this one once they exist: `settings.json` (from
+  `PUT /v1/settings`) for `enable_discovery` and `[network] mesh_routed`,
+  `mesh.json` (from `PUT /v1/mesh`) for the whole `[mesh]` table, and
+  `client-config.json` (from `PUT /v1/client-config`) for `[clients]`.
+  `api_overrides_configfile = false` makes this file win instead. The
+  start logs every value they disagree on, and `xdctl config sources`
+  lists them: [Where settings come from](settings-sources.md).
 - **`bootstrap --force` keeps your settings.** It regenerates the file and
   carries over `volume_group`, `thin_pool`, `tls_cert`, `tls_key`,
   `advertise_url`, `ca_url`, `policy`, `reconcile_interval_secs`,
@@ -52,6 +55,7 @@ Rules that apply to the whole file:
 | `nvme_sys` | string | `"/sys/class/nvme"` | not written | sysfs directory listing NVMe controllers. |
 | `seed_command` | array of strings | `["cloud-localds", "--network-config={net}", "--vendor-data={vendor}", "{out}", "{user}", "{meta}"]` | same | Builds the NoCloud seed ISO. `{out}`, `{user}`, `{meta}`, `{net}` and `{vendor}` are replaced with file paths. |
 | `enable_discovery` | boolean | `false` | `false` | Multicast discovery and leader election. See [Discovery](../network/discovery.md) and [The leader](../compute/leader.md). `PUT /v1/settings` changes it at runtime. |
+| `api_overrides_configfile` | boolean | `true` | commented out | `true`: what the API saved (`settings.json`, `mesh.json`, `client-config.json`) beats this file at start. `false`: this file wins at start, and an API change lasts until the next start. See [Where settings come from](settings-sources.md). |
 | `multicast_addr` | address:port | `"239.0.0.42:23442"` | same | Discovery group and port. |
 | `discovery_accept_unsigned` | boolean | `false` | not written | Also hear unsigned discovery messages. Set it only while a rolling upgrade still has daemons older than signed discovery. |
 | `volume_group` | string | unset | not written | LVM volume group for VM disks. Unset: qcow2 files in the libvirt pool. Set it together with `thin_pool` ([Local disks](../storage/local.md)). |

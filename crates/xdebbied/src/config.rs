@@ -91,6 +91,16 @@ pub struct Config {
     /// false). `PUT /v1/settings` turns it on and off while running.
     #[serde(default = "d_discovery")]
     pub enable_discovery: bool,
+    /// Whether what the API saved beside `state_file` overrides this file
+    /// at start (default: true): `settings.json` (`PUT /v1/settings`) for
+    /// `enable_discovery` and `[network] mesh_routed`, `mesh.json` (`PUT
+    /// /v1/mesh`) for `[mesh]`, `client-config.json` (`PUT
+    /// /v1/client-config`) for `[clients]`. false: this file wins at start,
+    /// and an API change lasts until the next start. Either way every
+    /// disagreement is logged at start (crate::sources).
+    /// docs/reference/settings-sources.md.
+    #[serde(default = "d_api_overrides_configfile")]
+    pub api_overrides_configfile: bool,
     /// Multicast address for discovery
     #[serde(default = "d_multicast")]
     pub multicast_addr: String,
@@ -120,6 +130,10 @@ pub struct Config {
     /// address from xdebbie and some other DHCP server must exist.
     #[serde(default)]
     pub network: Option<crate::dhcp::NetworkConfig>,
+    /// Where each setting came from at load: this file or one the API
+    /// saved (crate::sources). Not read from the file.
+    #[serde(skip)]
+    pub sources: crate::sources::Sources,
 }
 
 fn d_nvme() -> String {
@@ -131,6 +145,10 @@ fn d_qemu_img() -> String {
 fn d_nvme_sys() -> String {
     "/sys/class/nvme".into()
 }
+fn d_api_overrides_configfile() -> bool {
+    true
+}
+
 fn d_discovery() -> bool {
     false
 }
@@ -230,7 +248,12 @@ pub const DEFAULT_PORT: u16 = 23443;
 impl Config {
     pub fn load(path: &std::path::Path) -> anyhow::Result<Self> {
         let mut cfg: Self = toml::from_str(&std::fs::read_to_string(path)?)?;
-        // What `PUT /v1/settings` last set wins over the file.
+        // What the API saved against what this file says, logged value by
+        // value; then what `PUT /v1/settings` saved is laid over the file
+        // (if api_overrides_configfile). The mesh and client config read
+        // their own files the same way when they start.
+        cfg.sources = crate::sources::gather(&cfg);
+        crate::sources::log(&cfg.sources);
         crate::settings::apply_saved(&mut cfg);
         if let Some(n) = &cfg.network {
             n.validate()

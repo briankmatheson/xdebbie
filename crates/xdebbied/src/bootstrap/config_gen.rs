@@ -189,7 +189,18 @@ seed_command = ["cloud-localds", "--network-config={{net}}", "--vendor-data={{ve
 # followers forward to it. No peers = this box leads. Messages are signed
 # with the cluster token; discovery_accept_unsigned = true hears daemons that
 # predate signing (only while upgrading).
-enable_discovery = false  # PUT /v1/settings switches it at runtime
+# enable_discovery and [network] mesh_routed: PUT /v1/settings switches
+# them at runtime and saves them in /var/lib/xdebbie/settings.json, which
+# overrides these lines while api_overrides_configfile = true.
+enable_discovery = false
+# Three API calls save what they set beside state_file: settings.json (PUT
+# /v1/settings), mesh.json (PUT /v1/mesh: all of [mesh]) and
+# client-config.json (PUT /v1/client-config: [clients]). true (the
+# default): those files beat this one at every start. false: this file
+# wins at start, and an API change lasts until the next start. Either way
+# the start logs every value the two disagree on, and `xdctl config
+# sources` lists them (docs/reference/settings-sources.md).
+# api_overrides_configfile = true
 # settings_token_file = "/etc/xdebbie/settings-token"   # a token for /v1/settings only
 # schedule_token_file = "/etc/xdebbie/schedule-token"   # a token for the POST /v1/schedule dry run only
 multicast_addr = "239.0.0.42:23442"
@@ -213,9 +224,12 @@ advertise_url = "{advertise_url}"
 # enslaved to the overlay bridge. With zero peers this pins the bridge MTU,
 # installs the xdebbie_mesh nftables table and brings up the WireGuard
 # underlay so another box can enrol this one. Manage peers at runtime with
-# `xdctl mesh ...` (API state overrides this section). Removing the whole
-# section leaves the mesh on with these same defaults; `enabled = false`
-# turns it off.
+# `xdctl mesh ...`. Removing the whole section leaves the mesh on with these
+# same defaults; `enabled = false` turns it off.
+#
+# The API's copy wins: once anything PUTs /v1/mesh, the whole of this
+# section is overridden by /var/lib/xdebbie/mesh.json while
+# api_overrides_configfile = true (see `xdctl config sources`).
 [mesh]
 enabled = true
 box = {box_id}                        # this host's box id (0-253): assigned by the cluster CA at enrolment
@@ -225,6 +239,8 @@ dstport = 6081
 underlay = "wg-flock"          # interface peers are reached through
 allow_plain_underlay = false   # true = you bring the underlay; WireGuard then unmanaged
 mtu = "auto"                   # or an integer >= 1280 (underlay mtu - 50)
+# mesh.json overrides this too (api_overrides_configfile = true): check
+# `xdctl mesh ls`, which says where the running value came from
 fdb = "derived"                # "derived" (static 52:54:00:23:<box>:xx) or "learn"
 firewall = true                # drop UDP dstport arriving on non-underlay ifaces
 
@@ -243,6 +259,15 @@ keepalive = 25
 # endpoint = "gram.example:51820"
 # # remote = "10.22.1.1"       # derived from box when WireGuard is managed
 # # probe = "10.23.1.1"        # defaults to 10.23.<box>.1 = that box's bridge (derived) / remote (learn)
+
+# What this hub tells its xdj clients (docs/network/clients.md). PUT
+# /v1/client-config (`xdctl mesh client-config set`) saves it in
+# /var/lib/xdebbie/client-config.json, which overrides this section while
+# api_overrides_configfile = true.
+# [clients]
+# dns = [{{ zone = "mesh.example.org", server = "10.23.0.11" }}]
+# search = ["mesh.example.org", "example.org"]
+# welcome = "gitea: gitea.mesh.example.org"
 
 # Configured hosts
 [[hosts]]

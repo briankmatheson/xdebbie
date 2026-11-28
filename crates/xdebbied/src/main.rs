@@ -23,6 +23,7 @@ mod preflight;
 mod reconcile;
 mod registrar;
 mod settings;
+mod sources;
 mod store;
 mod tls;
 mod token;
@@ -191,6 +192,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         Arc::new(mesh::IpCliNetOps::default()),
         cfg.state_dir(),
         Some(&cfg.mesh_config()),
+        cfg.api_overrides_configfile,
     )
     .context("mesh configuration")
     .unwrap_or_else(|e| fatal_config(e));

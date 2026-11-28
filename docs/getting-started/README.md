@@ -30,6 +30,10 @@ xdebbie runs VMs on a few Debian 13 boxes as one cluster. Each box runs
   VM overlay `10.23.0.0/16`, and box N owns `10.23.N.0/24`. Hostnames are
   under `example.org` (`box0.example.org`, `box1.example.org`); LAN
   addresses come from `192.0.2.0/24`.
+- Settings live in `/etc/xdebbie/xdebbied.toml`, but what you change
+  through `xdctl` (the mesh, discovery, client config) is saved by the API
+  and wins over that file by default. `xdctl config sources` shows which:
+  [Where settings come from](../reference/settings-sources.md).
 - "Box" means a machine running `xdebbied`. Every word we use has a line in
   the [glossary](../glossary.md).
 

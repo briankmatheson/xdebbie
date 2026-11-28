@@ -7,6 +7,27 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `api_overrides_configfile` in `xdebbied.toml` (default `true`, as before):
+  whether what the API saved beats the file at start, for all three files
+  it saves: `settings.json` (`PUT /v1/settings`: `enable_discovery`,
+  `[network] mesh_routed`), `mesh.json` (`PUT /v1/mesh`: `[mesh]`) and
+  `client-config.json` (`PUT /v1/client-config`: `[clients]`). `false`
+  lets the file win; an API change then lasts until the next start, and
+  its log line says so.
+- Every start logs which saved files it found, then one warning per value
+  they and `xdebbied.toml` disagree on, with both values and the one in
+  use: `mesh.fdb: xdebbied.toml says "derived", mesh.json (API) says
+  "learn"; using "learn" (api_overrides_configfile = true)`. (timesink ran
+  with discovery off for days while its file said `enable_discovery =
+  true`; both boxes ran `fdb = "learn"` while their files said
+  `"derived"`.)
+- `GET /v1/config/sources` and `xdctl config sources`: the three files,
+  whether each is in effect, and what differs. `xdctl mesh ls` and `xdctl
+  mesh client-config` end with where theirs came from.
+- Docs: reference/settings-sources.md, "Where settings come from"; the
+  generated config says which keys a saved file overrides.
+
 ## [0.23.0] - 2026-11-27
 
 Cut without the full release gate (baseline, load, backups and restore,

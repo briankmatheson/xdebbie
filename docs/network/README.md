@@ -18,6 +18,10 @@ boxes, one Geneve L2 overlay on top, and xdebbie's own DHCP.
   wg-flock peer: laptop (xdj) 10.22.3.1, a client of box 0
 ```
 
+Settings for all of this come from `xdebbied.toml`, or from files the API
+saved, which win by default: [Where settings come from](../reference/settings-sources.md)
+says which, and `xdctl config sources` shows it on a box.
+
 Each box has two mesh interfaces:
 
 - **The underlay**, `wg-flock`: a WireGuard link, box N at `10.22.N.1/16`.

@@ -11,7 +11,9 @@
 //!
 //! Set in `[clients]` in xdebbied.toml; a `PUT` replaces it while running and
 //! is kept in `client-config.json` beside `state_file`, which overrides the
-//! config file from then on (as `settings.json` does for `/v1/settings`).
+//! config file from then on while `api_overrides_configfile = true` (the
+//! default); with false, `[clients]` wins at start and a `PUT` lasts until
+//! the next start. What differs is logged at start (crate::sources).
 //!
 //! The `GET`s are public, like `/v1/version`: an xdj client asks before it
 //! holds a certificate, over its WireGuard link. Anyone who can reach the API
@@ -146,10 +148,12 @@ pub fn path_for(cfg: &Config) -> PathBuf {
     cfg.state_file.with_file_name("client-config.json")
 }
 
-/// What a `PUT` last set, else `[clients]`, else nothing.
+/// What a `PUT` last set (while `api_overrides_configfile`), else
+/// `[clients]`, else nothing.
 pub fn load(cfg: &Config) -> ClientConfig {
     std::fs::read_to_string(path_for(cfg))
         .ok()
+        .filter(|_| cfg.api_overrides_configfile)
         .and_then(|t| serde_json::from_str::<ClientConfig>(&t).ok())
         .and_then(|c| c.validated().ok())
         .or_else(|| cfg.clients.clone().and_then(|c| c.validated().ok()))
@@ -159,6 +163,9 @@ pub fn load(cfg: &Config) -> ClientConfig {
 pub struct ClientConfigCtl {
     path: PathBuf,
     now: RwLock<ClientConfig>,
+    /// `api_overrides_configfile`: false, and a `PUT` lasts until the next
+    /// start (crate::sources::put_note).
+    api_overrides: bool,
 }
 
 impl ClientConfigCtl {
@@ -166,6 +173,7 @@ impl ClientConfigCtl {
         Self {
             path: path_for(cfg),
             now: RwLock::new(load(cfg)),
+            api_overrides: cfg.api_overrides_configfile,
         }
     }
 
@@ -177,6 +185,7 @@ impl ClientConfigCtl {
                 uuid::Uuid::new_v4()
             )),
             now: RwLock::new(now),
+            api_overrides: true,
         }
     }
 
@@ -190,6 +199,11 @@ impl ClientConfigCtl {
         let body = serde_json::to_string_pretty(&c)? + "\n";
         crate::token::write_group_readable(&self.path, &body)
             .with_context(|| format!("saving {}", self.path.display()))?;
+        if let Some(note) =
+            crate::sources::put_note(crate::sources::Saved::Clients, self.api_overrides)
+        {
+            tracing::warn!("{note}");
+        }
         *self.now.write().await = c.clone();
         Ok(c)
     }
@@ -263,6 +277,23 @@ mod tests {
                 "example.org".into(),
             ],
             welcome: "Welcome to the mesh.\n\tgitea: gitea.mesh.example.org".into(),
+        }
+    }
+
+    /// api_overrides_configfile, both ways: client-config.json (a PUT)
+    /// beats [clients] at start only while it is true.
+    #[test]
+    fn saved_client_config_wins_at_start_only_while_api_overrides() {
+        for overrides in [true, false] {
+            let dir = tempfile::tempdir().unwrap();
+            let cfg: Config = toml::from_str(&format!(
+                "state_file = {:?}\napi_overrides_configfile = {overrides}\n[clients]\nsearch = [\"from.toml\"]\n",
+                dir.path().join("state.json").display().to_string()
+            ))
+            .unwrap();
+            std::fs::write(path_for(&cfg), r#"{"search": ["from.api"]}"#).unwrap();
+            let want = if overrides { "from.api" } else { "from.toml" };
+            assert_eq!(load(&cfg).search, [want]);
         }
     }
 

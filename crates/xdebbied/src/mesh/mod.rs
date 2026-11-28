@@ -75,7 +75,7 @@ use probe::{Hysteresis, IcmpClient, ProbeEvent, ProbeParams};
 
 /// Default reconcile period when no notify arrives.
 pub const RECONCILE_PERIOD: Duration = Duration::from_secs(5);
-const STATE_FILE: &str = "mesh.json";
+pub(crate) const STATE_FILE: &str = "mesh.json";
 const NFT_FILE: &str = "mesh.nft";
 
 #[derive(Debug, Clone)]
@@ -177,15 +177,23 @@ pub struct MeshManager {
     pub overlay: Arc<Overlay>,
     /// Set by tests to skip spawning ICMP probers.
     probes_enabled: bool,
+    /// `api_overrides_configfile`: whether `mesh.json` beats `[mesh]` at
+    /// start (crate::sources).
+    api_overrides: bool,
 }
 
 impl MeshManager {
     /// `config` is the `[mesh]` TOML section (or `None` for all defaults).
-    /// If `<state_dir>/mesh.json` exists it wins (source = api).
+    /// If `<state_dir>/mesh.json` exists and `api_overrides` (the config's
+    /// `api_overrides_configfile`, default true) it wins (source = api);
+    /// with `api_overrides` false the TOML section wins at start, and a
+    /// `PUT` lasts until the next start. What differs is logged at config
+    /// load (crate::sources).
     pub fn new(
         ops: Arc<dyn NetOps>,
         state_dir: PathBuf,
         config: Option<&MeshConfig>,
+        api_overrides: bool,
     ) -> Result<Arc<Self>> {
         let config_spec = config.cloned().unwrap_or_default().to_spec();
         // TOML validation failures stop the daemon (section 3.2).
@@ -194,6 +202,17 @@ impl MeshManager {
 
         let path = state_dir.join(STATE_FILE);
         let desired = match std::fs::read(&path) {
+            Ok(_) if !api_overrides => {
+                info!(
+                    "{} not used: [mesh] in xdebbied.toml wins at start (api_overrides_configfile = false)",
+                    path.display()
+                );
+                Desired {
+                    spec: config_spec.clone(),
+                    source: Source::Config,
+                    generation: 1,
+                }
+            }
             Ok(b) => {
                 let spec: MeshSpec = serde_json::from_slice(&b)
                     .with_context(|| format!("parsing {}", path.display()))?;
@@ -249,6 +268,7 @@ impl MeshManager {
             tap_owners: StdMutex::new(HashMap::new()),
             overlay: Arc::new(Overlay::default()),
             probes_enabled: true,
+            api_overrides,
         }))
     }
 
@@ -258,7 +278,18 @@ impl MeshManager {
         state_dir: PathBuf,
         config: Option<&MeshConfig>,
     ) -> Result<Arc<Self>> {
-        let m = Self::new(ops, state_dir, config)?;
+        Self::new_for_test_with(ops, state_dir, config, true)
+    }
+
+    /// As [`new_for_test`], choosing `api_overrides_configfile`.
+    #[cfg(test)]
+    pub fn new_for_test_with(
+        ops: Arc<dyn NetOps>,
+        state_dir: PathBuf,
+        config: Option<&MeshConfig>,
+        api_overrides: bool,
+    ) -> Result<Arc<Self>> {
+        let m = Self::new(ops, state_dir, config, api_overrides)?;
         // Safe: no other Arc yet.
         let mut m = Arc::try_unwrap(m).ok().expect("unique");
         m.probes_enabled = false;
@@ -321,6 +352,11 @@ impl MeshManager {
                 generation = d.generation,
                 "mesh desired state updated via API"
             );
+            if let Some(note) =
+                crate::sources::put_note(crate::sources::Saved::Mesh, self.api_overrides)
+            {
+                warn!("{note}");
+            }
         }
         self.reconcile_once(false).await;
         Ok(self.get().await)
@@ -1253,7 +1289,7 @@ impl MeshManager {
 /// Fields the API document leaves out take their value from `[mesh]`.
 /// (serde defaults already fill them; this keeps the one network entry
 /// consistent with the config's bridge/vni when the body omits `networks`.)
-fn merge_defaults(mut spec: MeshSpec, cfg: &MeshSpec) -> MeshSpec {
+pub(crate) fn merge_defaults(mut spec: MeshSpec, cfg: &MeshSpec) -> MeshSpec {
     if spec.networks.is_empty() {
         spec.networks = cfg.networks.clone();
     }
@@ -1464,6 +1500,45 @@ mod tests {
         assert_eq!(s.peers.len(), 1, "state unchanged after 400/409");
     }
 
+    /// api_overrides_configfile, both ways: mesh.json from a PUT beats
+    /// [mesh] at the next start only while it is true (2026-11-27: both
+    /// boxes ran fdb = learn from mesh.json while their files said derived).
+    #[tokio::test]
+    async fn mesh_json_wins_at_start_only_while_api_overrides() {
+        for overrides in [true, false] {
+            let f = fake();
+            let dir = tempfile::tempdir().unwrap();
+            {
+                let m = MeshManager::new_for_test_with(
+                    f.clone(),
+                    dir.path().into(),
+                    Some(&cfg()),
+                    overrides,
+                )
+                .unwrap();
+                let (_, st) = m.put(spec(2), None).await.ok().unwrap();
+                // in use now, whichever way: a PUT is never ignored
+                assert_eq!(st.source, Some(Source::Api));
+            }
+            assert!(dir.path().join(STATE_FILE).exists());
+            let m = MeshManager::new_for_test_with(
+                f.clone(),
+                dir.path().into(),
+                Some(&cfg()),
+                overrides,
+            )
+            .unwrap();
+            let (s, st) = m.get().await;
+            if overrides {
+                assert_eq!(st.source, Some(Source::Api));
+                assert_eq!(s.peers.len(), 2);
+            } else {
+                assert_eq!(st.source, Some(Source::Config));
+                assert!(!s.enabled && s.peers.is_empty());
+            }
+        }
+    }
+
     #[tokio::test]
     async fn restart_adopts_without_writes() {
         let f = fake();
@@ -1606,7 +1681,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let mut c = cfg();
         c.peers = vec![PeerSpec::new(0, Ipv4Addr::new(10, 22, 0, 1))];
-        let e = MeshManager::new(f, dir.path().into(), Some(&c))
+        let e = MeshManager::new(f, dir.path().into(), Some(&c), true)
             .err()
             .unwrap()
             .to_string();

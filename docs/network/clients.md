@@ -113,7 +113,9 @@ Anyone who can reach the API can read it, so put nothing secret there.
 Each option given replaces that part; `--zone none` and `--search none`
 clear, `--clear-welcome` drops the banner. It is kept in
 `/var/lib/xdebbie/client-config.json`, which overrides `[clients]` in the
-config from then on. The same in the config:
+config from then on (unless `api_overrides_configfile = false`: [Where
+settings come from](../reference/settings-sources.md)). The same in the
+config:
 
 ```toml
 [clients]

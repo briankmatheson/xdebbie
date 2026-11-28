@@ -147,4 +147,5 @@ Options: `--name NAME` (default: the file name without its extension),
 | Command | What it does |
 |---|---|
 | `xdctl version` | xdctl's version, and the daemon's on the box asked and on the leader. |
+| `xdctl config sources` | Where this box's settings came from at start: `xdebbied.toml`, or `settings.json`, `mesh.json` or `client-config.json` saved by the API; whether each is in effect (`api_overrides_configfile`), and every value that differs. Box-local. See [Where settings come from](settings-sources.md). |
 | `xdctl completion SHELL` | Shell completion script for `bash`, `zsh`, `fish`, `elvish` or `powershell`. |

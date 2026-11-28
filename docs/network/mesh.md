@@ -187,14 +187,24 @@ The planned changes are counted by kind in `status.metrics`:
 
 ## Where the spec comes from
 
-Two sources, and the API wins:
+Two sources, and by default the API wins
+([Where settings come from](../reference/settings-sources.md)):
 
 1. `[mesh]` in `xdebbied.toml`. It is checked at startup; a bad section
    stops the daemon. No section means the defaults, with `bridge` taken
    from the first `[[hosts]]` entry.
 2. `PUT /v1/mesh`, which every `xdctl mesh` change uses. It is kept in
    `/var/lib/xdebbie/mesh.json`, survives restarts, and shadows the TOML
-   until `xdctl mesh delete` (`DELETE /v1/mesh`).
+   until `xdctl mesh delete` (`DELETE /v1/mesh`). With
+   `api_overrides_configfile = false` the TOML wins at start instead.
+
+The start logs every value where the two differ, with the one in use, and
+`xdctl mesh ls` ends with where the running mesh came from:
+
+```text
+source at start: mesh.json (saved by PUT /v1/mesh), not xdebbied.toml's [mesh] (api_overrides_configfile = true)
+  mesh.fdb: xdebbied.toml says "derived", mesh.json (API) says "learn"; using "learn"
+```
 
 `xdctl mesh delete --yes` tears the mesh down and forgets the API spec;
 `[mesh]` from the config then applies again. Teardown keeps the WireGuard
