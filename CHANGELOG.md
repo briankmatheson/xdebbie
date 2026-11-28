@@ -7,6 +7,37 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.25.0] - 2026-11-28
+
+Fenced volumes, abe on port 2, and the groundwork for the storage network.
+
+**Upgrade notes**
+- abe's API is on port 2 everywhere (examples, firewall fallback, docs);
+  the default abe listen address is `10.222.222.0:2` on the loopback (abe
+  0.11). Boxes keep working with their explicit `ABE_LISTEN=10.22.X.1:2`.
+- New NVMe/TCP connections give up after 10 minutes without abe
+  (`nvme_ctrl_loss_tmo_secs = 600`; the guest then sees I/O errors). Set
+  `-1` for the old retry-forever behaviour. Connections made before the
+  upgrade keep their old setting until they reconnect.
+- xdebbied now claims every abe volume before connecting (needs abe 0.10+
+  with claims; older abe falls back to `GET /id`). A volume refused or lost
+  to another holder is given up after about 8.5 minutes and stays given up,
+  also across restarts, until two admins or an owner approve a retry.
+- The NVMe watch disconnects controllers no VM on the box uses after
+  120 s (`nvme_watch_secs = 0` turns it off).
+- Before upgrading abe to 0.10+ on any box: list fences whose client is not
+  the host actually using the volume (`GET /claim/<id>`) and fix them first
+  (2026-11-28: a stale fence cut the rightful host's connections).
+- Address shares (`box_share_prefix`, default /24) and the 250-VM cap
+  (`max_vms_per_box`) are recorded and enforced; enrolment and delete don't
+  hand out or free shares yet. Upgrade every box before shares are used.
+- Known, not fixed in this release (regression tests in place, ignored
+  until fixed): a leader that ran a minority side can win the election
+  after a heal and replace the majority's store (#74; also hands out an
+  address share twice); a failover within the 5 s mirror lag can start a
+  VM a second time (#75); joins on both sides of a split give both sides
+  a majority (#76). abe claims keep a volume connected on one box only.
+
 ### Fixed
 - The partition fence's majority check counted the boxes this leader had
   heard within `host_stale_secs` (60 s), so a leader cut off from the rest
