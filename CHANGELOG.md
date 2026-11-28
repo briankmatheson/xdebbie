@@ -7,7 +7,39 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- The configuration `xdebbied bootstrap` writes is redone. Every key the
+  daemon reads is in it, set or commented out with its default, grouped:
+  identity and API, cluster, storage, tools, then `[network]`, `[mesh]`,
+  `[mesh.wireguard]`, `[[mesh.peers]]`, `[[mesh.clients]]`, `[clients]`
+  and `[[hosts]]`. Each group says what it is for and links its page
+  (files written by older bootstraps name `docs/autodiscovery.md`,
+  `docs/network.md` and `docs/mesh.md`; a test checks every path the
+  template names exists). Keys that equal the daemon's default
+  (`multicast_addr`, `reconcile_interval_secs`, `host_stale_secs`, `virsh`,
+  `seed_command`) are now commented out, so a later default applies.
+- Discovery and `[[hosts]]` carry warnings: with discovery on there is no
+  fence yet and two boxes have no majority, so both can start the same
+  VMs; `mem_overcommit` above 1.0 lets the OOM killer kill whole VMs
+  (xdebbie issue #64).
+- Bootstrap writes `reserved_memory_mib` from the box's memory: the larger
+  of 2048 MiB and 15%, rounded up to 256 MiB (2560 on 16 GiB, 9984 on
+  64 GiB), instead of 4096 everywhere. The daemon's default stays 4096.
+
+### Fixed
+- `bootstrap --force` puts each kept setting back in its own section,
+  under that section's comments: no more kept keys above the file's
+  header, no bare "Kept from the previous configuration" banner, and a
+  kept `[network]` keeps its comments. A kept value that differs from the
+  new default gets `# kept from the previous file (default: X)` above it.
+  More is kept: the one-endpoint token files, `enable_discovery`,
+  `multicast_addr`, `discovery_accept_unsigned`, `api_overrides_configfile`
+  and `[clients]`; any other old value that differed is logged.
+
 ### Added
+- docs/reference/xdebbied.example.toml: a whole file from a real box (a
+  joiner with abe, discovery on and its own failure domain), names and
+  addresses replaced. A test makes it from the template.
 - `api_overrides_configfile` in `xdebbied.toml` (default `true`, as before):
   whether what the API saved beats the file at start, for all three files
   it saves: `settings.json` (`PUT /v1/settings`: `enable_discovery`,

@@ -171,11 +171,12 @@ That removes the config, token, certificates, mesh state and WireGuard key
 sudo xdebbied bootstrap --force
 ```
 
-The old file is kept as `xdebbied.toml.bak-TIMESTAMP`. These are carried
-into the new one: `volume_group`, `thin_pool`, `tls_cert`, `tls_key`,
-`advertise_url`, `ca_url`, `policy`, `reconcile_interval_secs`,
-`host_stale_secs`, and the `[network]`, `[mesh]` and `[[hosts]]` tables.
-Anything else you added must be added again. On the CA box, `--force`
+The old file is kept as `xdebbied.toml.bak-TIMESTAMP`. Your settings are
+carried into the new one, each in its own section under that section's
+comments, and a kept value that differs from the new default says so in
+the line above it. The list of what is carried is in
+[Configuration](../reference/configuration.md); bootstrap logs any other
+old value it did not keep. On the CA box, `--force`
 reissues the box's certificate but keeps the CA. A config that exists but
 does not parse is never replaced without `--force`. The certificate lists
 the box's IPv4 addresses when it is made; after an address change,

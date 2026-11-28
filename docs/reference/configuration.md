@@ -3,9 +3,14 @@
 Every key `xdebbied` reads from `/etc/xdebbie/xdebbied.toml`, with its type,
 default and meaning.
 
-The file is TOML. `xdebbied bootstrap` writes it on the first start, with a
-comment on every line it sets. Set another path with `xdebbied -c PATH` or
-the `XDEBBIED_CONFIG` environment variable.
+The file is TOML. `xdebbied bootstrap` writes it on the first start. It
+names every key on this page, grouped as here (identity and API, cluster,
+storage, tools, then `[network]`, `[mesh]`, `[clients]` and `[[hosts]]`),
+each group opening with what it is for and a link to its page. A key it
+does not set is a commented-out line showing the default, or an example
+value for a key that is unset by default. [A full example](#a-full-example)
+is a real box's file. Set another path with `xdebbied -c PATH` or the
+`XDEBBIED_CONFIG` environment variable.
 
 Rules that apply to the whole file:
 
@@ -23,11 +28,19 @@ Rules that apply to the whole file:
   start logs every value they disagree on, and `xdctl config sources`
   lists them: [Where settings come from](settings-sources.md).
 - **`bootstrap --force` keeps your settings.** It regenerates the file and
-  carries over `volume_group`, `thin_pool`, `tls_cert`, `tls_key`,
-  `advertise_url`, `ca_url`, `policy`, `reconcile_interval_secs`,
-  `host_stale_secs` and the `[network]`, `[mesh]` and `[[hosts]]` tables.
-  Anything else you added must be re-added. The old file is kept as
-  `xdebbied.toml.bak-TIMESTAMP`.
+  carries over `advertise_url`, the three one-endpoint token files,
+  `tls_cert`, `tls_key`, `ca_url`, `enable_discovery`, `multicast_addr`,
+  `discovery_accept_unsigned`, `policy`, `reconcile_interval_secs`,
+  `host_stale_secs`, `api_overrides_configfile`, `volume_group`,
+  `thin_pool` and the `[network]`, `[mesh]`, `[clients]` and `[[hosts]]`
+  tables. Each kept value goes on its own line in its own section, under
+  that section's comments. A kept value that differs from the new file's
+  default gets one line above it: `# kept from the previous file (default:
+  X)`. A key a kept table does not set stays commented out. `[mesh] box` is
+  the cluster's, and `ca_url` is the new one when you join again. The other
+  top-level keys (`listen`, `state_file`, `token_file`, the tools) come from
+  the new template; `bootstrap` logs each one whose old value
+  differed. The old file is kept as `xdebbied.toml.bak-TIMESTAMP`.
 
 ## Top-level keys
 
@@ -37,29 +50,29 @@ Rules that apply to the whole file:
 | `advertise_url` | URL | scheme plus `listen`, with `0.0.0.0` replaced by the default-route address | `"https://FQDN:23443"` | The URL other boxes and `xdctl` use to reach this box. Announced in discovery and `GET /v1/leader`. |
 | `state_file` | path | `/var/lib/xdebbie/state.json` | same | Hosts, VMs and volumes. Its directory also holds `mesh.json`, `settings.json`, `enroll.json`, `wg.key` and the other runtime files. |
 | `token_file` | path | unset: no authentication (lab use only) | `/etc/xdebbie/token` | The cluster's API bearer token. |
-| `settings_token_file` | path | unset | commented out | A second token that opens `/v1/settings` and nothing else. |
-| `enroll_token_file` | path | unset | not written | A token that lists, approves and denies **xdj client** enrolments and nothing else. |
-| `schedule_token_file` | path | unset | commented out | A token that opens the placement dry run, `POST /v1/schedule`, and nothing else. |
+| `settings_token_file` | path | unset | commented-out example | A second token that opens `/v1/settings` and nothing else. |
+| `enroll_token_file` | path | unset | commented-out example | A token that lists, approves and denies **xdj client** enrolments and nothing else. |
+| `schedule_token_file` | path | unset | commented-out example | A token that opens the placement dry run, `POST /v1/schedule`, and nothing else. |
 | `tls_cert` | path | unset | `/etc/xdebbie/api-cert.pem` | PEM certificate chain. With `tls_key`, the API serves HTTPS. Without both, plain HTTP. |
 | `tls_key` | path | unset | `/etc/xdebbie/api-key.pem` | PEM private key for `tls_cert`. |
-| `ca_file` | path | `/etc/xdebbie/api-ca.pem` | not written | The cluster CA. Trusted when this box calls another one, and exported as `XDEBBIE_CA`. |
-| `peer_ca_dir` | path | `/etc/xdebbie/peers` | not written | Extra CA certificates (`*.pem`) to trust. Rarely needed. |
-| `ca_key` | path | `/etc/xdebbie/api-ca-key.pem` | not written | The cluster CA's private key. Exists only on the first box; it signs enrolments. |
+| `ca_file` | path | `/etc/xdebbie/api-ca.pem` | commented out | The cluster CA. Trusted when this box calls another one, and exported as `XDEBBIE_CA`. |
+| `peer_ca_dir` | path | `/etc/xdebbie/peers` | commented out | Extra CA certificates (`*.pem`) to trust. Rarely needed. |
+| `ca_key` | path | `/etc/xdebbie/api-ca-key.pem` | commented out | The cluster CA's private key. Exists only on the first box; it signs enrolments. |
 | `ca_url` | URL | unset | set by `bootstrap --join` | API of the box that holds the CA key. Enrolment calls that arrive here are forwarded there. |
 | `policy` | `"spread"` or `"pack"` | `"spread"` | `"spread"` | Placement policy. `spread` prefers the emptiest host; `pack` the fullest. |
-| `reconcile_interval_secs` | integer | `5` | `5` | Seconds between reconcile passes on the leader. |
-| `host_stale_secs` | integer | `60` | `60` | A host not reached for this long is unhealthy and gets no new VMs. |
-| `virsh` | string | `"virsh"` | `"virsh"` | The `virsh` binary. |
-| `nvme` | string | `"nvme"` | not written | The `nvme` binary, for ABE disks. |
-| `qemu_img` | string | `"qemu-img"` | not written | The `qemu-img` binary, for ABE disks. |
-| `nvme_sys` | string | `"/sys/class/nvme"` | not written | sysfs directory listing NVMe controllers. |
-| `seed_command` | array of strings | `["cloud-localds", "--network-config={net}", "--vendor-data={vendor}", "{out}", "{user}", "{meta}"]` | same | Builds the NoCloud seed ISO. `{out}`, `{user}`, `{meta}`, `{net}` and `{vendor}` are replaced with file paths. |
-| `enable_discovery` | boolean | `false` | `false` | Multicast discovery and leader election. See [Discovery](../network/discovery.md) and [The leader](../compute/leader.md). `PUT /v1/settings` changes it at runtime. |
+| `reconcile_interval_secs` | integer | `5` | commented out | Seconds between reconcile passes on the leader. |
+| `host_stale_secs` | integer | `60` | commented out | A host not reached for this long is unhealthy and gets no new VMs. |
+| `virsh` | string | `"virsh"` | commented out | The `virsh` binary. |
+| `nvme` | string | `"nvme"` | commented out | The `nvme` binary, for ABE disks. |
+| `qemu_img` | string | `"qemu-img"` | commented out | The `qemu-img` binary, for ABE disks. |
+| `nvme_sys` | string | `"/sys/class/nvme"` | commented out | sysfs directory listing NVMe controllers. |
+| `seed_command` | array of strings | `["cloud-localds", "--network-config={net}", "--vendor-data={vendor}", "{out}", "{user}", "{meta}"]` | commented out | Builds the NoCloud seed ISO. `{out}`, `{user}`, `{meta}`, `{net}` and `{vendor}` are replaced with file paths. |
+| `enable_discovery` | boolean | `false` | `false` | Multicast discovery and leader election. See [Discovery](../network/discovery.md) and [The leader](../compute/leader.md). `PUT /v1/settings` changes it at runtime. Off, every box leads alone. On, there is no fence yet: a box that stops hearing the leader leads alone within about 15 seconds, and two boxes have no majority, so both can start the same VMs (xdebbie issue #64). |
 | `api_overrides_configfile` | boolean | `true` | commented out | `true`: what the API saved (`settings.json`, `mesh.json`, `client-config.json`) beats this file at start. `false`: this file wins at start, and an API change lasts until the next start. See [Where settings come from](settings-sources.md). |
-| `multicast_addr` | address:port | `"239.0.0.42:23442"` | same | Discovery group and port. |
-| `discovery_accept_unsigned` | boolean | `false` | not written | Also hear unsigned discovery messages. Set it only while a rolling upgrade still has daemons older than signed discovery. |
-| `volume_group` | string | unset | not written | LVM volume group for VM disks. Unset: qcow2 files in the libvirt pool. Set it together with `thin_pool` ([Local disks](../storage/local.md)). |
-| `thin_pool` | string | unset | not written | Thin pool inside `volume_group`. |
+| `multicast_addr` | address:port | `"239.0.0.42:23442"` | commented out | Discovery group and port. |
+| `discovery_accept_unsigned` | boolean | `false` | commented out | Also hear unsigned discovery messages. Set it only while a rolling upgrade still has daemons older than signed discovery. |
+| `volume_group` | string | unset | commented-out example | LVM volume group for VM disks. Unset: qcow2 files in the libvirt pool. Set it together with `thin_pool` ([Local disks](../storage/local.md)). |
+| `thin_pool` | string | unset | commented-out example | Thin pool inside `volume_group`. |
 
 `policy = "binpack"` is not valid; the value is `"pack"`. (Releases up to
 0.21.0 write a comment that says `"binpack"`.)
@@ -177,16 +190,16 @@ is how the API spells it.
 |---|---|---|---|---|
 | `name` | string | required | the hostname | Unique host name. |
 | `uri` | string | required | `qemu:///system` | libvirt connection URI. |
-| `failure_domain` | string | `"default"` | `"default"` | Rack, PDU or room. Cluster API spreads control planes across these. |
+| `failure_domain` | string | `"default"` | `"default"` | Rack, PDU or room. Cluster API spreads control planes across these, and `--failure-domain` keeps a VM in one. Give each box its own unless two share power or a switch. |
 | `control_plane_eligible` | boolean | `true` | `true` | May run control-plane VMs. |
 | `labels` | table of strings | `{}` | not written | Matched by a VM's `placement.requiredLabels`. |
 | `storage_pool` | string | `"default"` | `"xdebbie"` | libvirt storage pool for VM disks and seeds. |
 | `bridge` | string | `"br0"` | `"virbr-xdebbie"` | Bridge VMs attach to. |
 | `storage_bridge` | string | unset | not written | Second, isolated bridge for storage traffic (`virbr-abe`). Needs `[network] storage_cidr`. |
-| `cpu_overcommit` | float | `4.0` | `2.0` | vCPUs per physical CPU. |
-| `mem_overcommit` | float | `1.0` | `1.0` | Memory overcommit ratio. |
+| `cpu_overcommit` | float | `4.0` | `2.0` | vCPUs per physical CPU thread. |
+| `mem_overcommit` | float | `1.0` | `1.0` | Memory overcommit ratio. Keep it at `1.0`: above it, VMs can be promised more memory than the box has, and when they use it the kernel's OOM killer kills whole VMs (xdebbie issue #64). |
 | `reserved_cpus` | integer | `2` | `2` | CPUs held back for the host. |
-| `reserved_memory_mib` | integer | `4096` | `4096` | Memory held back for the host, MiB. |
+| `reserved_memory_mib` | integer | `4096` | the larger of 2048 and 15% of the box's memory, rounded up to 256 (2560 on 16 GiB, 9984 on 64 GiB) | Memory held back for the host's kernel, libvirt, xdebbied, abe and page cache, MiB. Raise it if the box runs anything else. |
 | `abe` | URL | unset | not written | This host's ABE API, for example `https://10.22.0.1:443`. Needed for `storage = abe` VMs. |
 | `abe_overcommit` | float | `1.0` | not written | Thin pools: promised bytes may reach pool size times this. |
 | `abe_max_data_percent` | float | `85.0` | not written | Refuse new ABE volumes above this pool data fill. |
@@ -199,22 +212,18 @@ are accepted in the file but overwritten.
 
 ## A minimal file
 
-What bootstrap writes for the first box, without comments:
+What bootstrap writes for the first box, without comments and without the
+commented-out lines:
 
 ```toml
 listen = "0.0.0.0:23443"
+advertise_url = "https://box0.example.org:23443"
 state_file = "/var/lib/xdebbie/state.json"
 token_file = "/etc/xdebbie/token"
 tls_cert = "/etc/xdebbie/api-cert.pem"
-tls_key  = "/etc/xdebbie/api-key.pem"
-policy = "spread"
-reconcile_interval_secs = 5
-host_stale_secs = 60
-virsh = "virsh"
-seed_command = ["cloud-localds", "--network-config={net}", "--vendor-data={vendor}", "{out}", "{user}", "{meta}"]
+tls_key = "/etc/xdebbie/api-key.pem"
 enable_discovery = false
-multicast_addr = "239.0.0.42:23442"
-advertise_url = "https://box0.example.org:23443"
+policy = "spread"
 
 [network]
 cidr = "10.23.0.0/16"
@@ -246,14 +255,25 @@ keepalive = 25
 name = "box0"
 uri = "qemu:///system"
 failure_domain = "default"
-bridge = "virbr-xdebbie"
-storage_pool = "xdebbie"
-cpu_overcommit = 2.0
-mem_overcommit = 1.0
-reserved_cpus = 2
-reserved_memory_mib = 4096
 control_plane_eligible = true
+storage_pool = "xdebbie"
+bridge = "virbr-xdebbie"
+cpu_overcommit = 2.0
+reserved_cpus = 2
+mem_overcommit = 1.0
+reserved_memory_mib = 9984
 ```
+
+`reserved_memory_mib` depends on the box's memory (9984 is a 64 GiB box).
+
+## A full example
+
+[xdebbied.example.toml](xdebbied.example.toml) is a whole file, comments
+and all, from a real box with the names and addresses replaced: box 5 of a
+cluster, joined to `box0.example.org`, with abe disks, an LVM thin pool,
+discovery on and a failure domain of its own. It is the generated layout
+with that box's values laid in, as `bootstrap --force` would write it. A
+test makes it from the template, so it cannot fall behind.
 
 `tests/lint-config-doc.sh` checks that every key the daemon accepts appears
 on this page.

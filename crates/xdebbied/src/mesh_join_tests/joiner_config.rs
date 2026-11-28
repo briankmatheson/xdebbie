@@ -59,10 +59,12 @@ fn a_real_cluster_dns_server_is_kept_and_absent_options_stay_absent() {
     let n = parse(&block);
     assert_eq!(n.dns, [ip("10.23.0.53"), ip("10.23.0.54")]);
     assert!(n.ntp.is_empty() && n.domain.is_none() && n.reserve_from_dns.is_empty());
+    // shown commented out, as examples, never set
     assert!(
-        !block.contains("ntp =") && !block.contains("domain ="),
+        !block.contains("\nntp =") && !block.contains("\ndomain ="),
         "{block}"
     );
+    assert!(block.contains("\n# ntp = "), "{block}");
 }
 
 #[test]
@@ -144,6 +146,7 @@ fn a_generated_joiner_config_has_the_ca_url_box_id_and_its_own_slice() {
         Some(&cluster),
         "joiner.example",
         &[ip("9.9.9.9")],
+        None,
     );
     let cfg: crate::config::Config = toml::from_str(&g).unwrap_or_else(|e| panic!("{e}\n{g}"));
     assert_eq!(cfg.ca_url.as_deref(), Some("https://ca-box:23443"));
