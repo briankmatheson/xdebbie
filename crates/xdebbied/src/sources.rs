@@ -45,8 +45,6 @@ pub enum Saved {
 }
 
 impl Saved {
-    pub const ALL: [Saved; 3] = [Saved::Settings, Saved::Mesh, Saved::Clients];
-
     /// Its file name, beside `state_file`.
     pub fn file(self) -> &'static str {
         match self {
