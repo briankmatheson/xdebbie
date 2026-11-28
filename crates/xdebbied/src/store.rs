@@ -17,6 +17,10 @@ pub struct State {
     /// Standalone volumes keyed by ABE id.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub volumes: BTreeMap<String, Volume>,
+    /// Every box's address share (shares.rs). Its own key, so followers
+    /// that predate it ignore it rather than failing on it.
+    #[serde(default, skip_serializing_if = "crate::shares::Shares::is_empty")]
+    pub shares: crate::shares::Shares,
 }
 
 #[derive(Clone)]

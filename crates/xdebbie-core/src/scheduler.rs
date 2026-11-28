@@ -53,6 +53,7 @@ struct Used {
     cpus: u64,
     mem: u64,
     disk: u64,
+    vms: usize,
 }
 
 /// Bytes a `storage = abe` VM asks its ABE for, by role.
@@ -108,6 +109,34 @@ pub fn place(
     exclude: Option<uuid::Uuid>,
     abe_inflight: &BTreeMap<String, u64>,
 ) -> Result<Vec<Scored>, PlacementError> {
+    place_capped(
+        spec,
+        hosts,
+        vms,
+        policy,
+        healthy,
+        exclude,
+        abe_inflight,
+        DEFAULT_MAX_VMS_PER_HOST,
+    )
+}
+
+/// Default hard cap on VMs per host: what keeps a box's VMs inside a /24
+/// address share (xdebbied `max_vms_per_box`).
+pub const DEFAULT_MAX_VMS_PER_HOST: usize = 250;
+
+/// [`place`], refusing every host that already runs `max_vms` VMs.
+#[allow(clippy::too_many_arguments)]
+pub fn place_capped(
+    spec: &VmSpec,
+    hosts: &[Host],
+    vms: &[Vm],
+    policy: PlacementPolicy,
+    healthy: impl Fn(&Host) -> bool,
+    exclude: Option<uuid::Uuid>,
+    abe_inflight: &BTreeMap<String, u64>,
+    max_vms: usize,
+) -> Result<Vec<Scored>, PlacementError> {
     let abe = spec.storage == Storage::Abe;
     let mut pending = abe_pending(hosts, vms);
     if let Some(x) = exclude {
@@ -149,6 +178,7 @@ pub fn place(
         u.cpus += vm.spec.vcpus as u64;
         u.mem += vm.spec.memory_mib;
         u.disk += vm.spec.disk_gib;
+        u.vms += 1;
         if group.is_some() && vm.spec.placement.anti_affinity_group.as_deref() == group {
             *host_peers.entry(h).or_default() += 1;
             if let Some(fd) = fd_of.get(h) {
@@ -201,6 +231,10 @@ pub fn place(
             continue;
         };
         let u = used.get(h.name.as_str()).copied().unwrap_or_default();
+        if u.vms >= max_vms {
+            reject("vm cap per box (max_vms_per_box)");
+            continue;
+        }
         let (c, m, d) = (
             u.cpus + spec.vcpus as u64,
             u.mem + spec.memory_mib,
@@ -801,5 +835,62 @@ mod tests {
             &none(),
         );
         assert_eq!(r, Err(PlacementError::NoFit("1×disk".into())));
+    }
+
+    #[test]
+    fn a_box_at_its_vm_cap_takes_no_more() {
+        let hosts = vec![host("a", "fd1", 1000, 1000), host("b", "fd2", 1000, 1000)];
+        let vms: Vec<Vm> = (0..3)
+            .map(|i| running(spec(&format!("v{i}"), 1, 1, None), "a"))
+            .collect();
+        let one = BTreeMap::new();
+        // a is full at a cap of 3: the VM goes to b
+        let r = place_capped(
+            &spec("new", 1, 1, None),
+            &hosts,
+            &vms,
+            PlacementPolicy::Pack,
+            |_| true,
+            None,
+            &one,
+            3,
+        )
+        .unwrap();
+        assert_eq!(r.len(), 1);
+        assert_eq!(r[0].host, "b");
+        // pinned to a full box: a clear refusal
+        let mut pinned = spec("new", 1, 1, None);
+        pinned.placement.host = Some("a".into());
+        let e = place_capped(
+            &pinned,
+            &hosts,
+            &vms,
+            PlacementPolicy::Spread,
+            |_| true,
+            None,
+            &one,
+            3,
+        )
+        .unwrap_err();
+        assert_eq!(
+            e,
+            PlacementError::NoFit("1×pinned elsewhere, 1×vm cap per box (max_vms_per_box)".into())
+        );
+        // the default cap is 250, and place() uses it
+        assert_eq!(DEFAULT_MAX_VMS_PER_HOST, 250);
+        let many: Vec<Vm> = (0..250)
+            .map(|i| running(spec(&format!("m{i}"), 1, 1, None), "a"))
+            .collect();
+        let r = place(
+            &spec("new", 1, 1, None),
+            &hosts,
+            &many,
+            PlacementPolicy::Pack,
+            |_| true,
+            None,
+            &one,
+        )
+        .unwrap();
+        assert!(r.iter().all(|s| s.host == "b"));
     }
 }

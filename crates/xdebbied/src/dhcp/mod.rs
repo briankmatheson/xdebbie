@@ -122,6 +122,10 @@ pub struct NetworkStatus {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ntp: Vec<Ipv4Addr>,
     pub dhcp: DhcpStatus,
+    /// The storage gate (`storage_cidr` set): whether storage addressing
+    /// may run, and why not (storage/gate.rs).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub storage: Option<crate::storage::gate::GateStatus>,
 }
 
 #[derive(Default)]
@@ -184,6 +188,14 @@ impl DhcpServer {
                 counters: g.counters.clone(),
                 seen: g.seen.values().cloned().collect(),
             },
+            storage: self.net.storage_cidr.map(|c| {
+                crate::storage::gate::status().unwrap_or(crate::storage::gate::GateStatus {
+                    cidr: c.to_string(),
+                    enabled: false,
+                    checked: None,
+                    error: Some("not checked yet".into()),
+                })
+            }),
         }
     }
 

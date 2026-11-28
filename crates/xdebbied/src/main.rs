@@ -23,7 +23,9 @@ mod preflight;
 mod reconcile;
 mod registrar;
 mod settings;
+mod shares;
 mod sources;
+mod storage;
 mod store;
 mod tls;
 mod token;
@@ -369,6 +371,13 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             saved,
             std::time::Duration::from_secs(60),
         ));
+    }
+
+    // The storage gate: storage addressing stays off until the kernel has a
+    // blackhole route over `storage_cidr` (storage/gate.rs); checked now
+    // and every 30 s.
+    if let Some(cidr) = cfg.network.as_ref().and_then(|n| n.storage_cidr) {
+        tokio::spawn(storage::gate::run(cidr, std::time::Duration::from_secs(30)));
     }
 
     // Give VMs that predate `[network]` an overlay address; new ones get

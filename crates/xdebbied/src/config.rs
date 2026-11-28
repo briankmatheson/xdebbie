@@ -69,6 +69,12 @@ pub struct Config {
     pub reconcile_interval_secs: u64,
     #[serde(default = "d_stale")]
     pub host_stale_secs: i64,
+    /// Hard cap on VMs per box (specs/abe-storage-addr.md, "Box shares"):
+    /// placement refuses a box that has this many. It is what keeps a
+    /// box's VMs inside its address share, so it may not exceed the share
+    /// (`[network] box_share_prefix`): 250 fits a /24.
+    #[serde(default = "d_max_vms")]
+    pub max_vms_per_box: usize,
     /// Path to the `virsh` binary on the xdebbied machine.
     #[serde(default = "d_virsh")]
     pub virsh: String,
@@ -173,6 +179,9 @@ fn d_interval() -> u64 {
 fn d_stale() -> i64 {
     60
 }
+fn d_max_vms() -> usize {
+    crate::shares::DEFAULT_MAX_VMS_PER_BOX
+}
 fn d_virsh() -> String {
     "virsh".into()
 }
@@ -259,7 +268,26 @@ impl Config {
             n.validate()
                 .map_err(|e| anyhow::anyhow!("[network]: {e}"))?;
         }
+        cfg.validate_vm_cap()?;
         Ok(cfg)
+    }
+
+    /// `max_vms_per_box` is at least 1 and fits the address share.
+    pub fn validate_vm_cap(&self) -> anyhow::Result<()> {
+        if self.max_vms_per_box == 0 {
+            anyhow::bail!("max_vms_per_box must be at least 1");
+        }
+        if let Some(n) = &self.network {
+            let room = crate::shares::vm_capacity(n.box_share_prefix);
+            if self.max_vms_per_box as u64 > room {
+                anyhow::bail!(
+                    "max_vms_per_box {} does not fit a /{} address share ({room} addresses): lower it or widen [network] box_share_prefix",
+                    self.max_vms_per_box,
+                    n.box_share_prefix
+                );
+            }
+        }
+        Ok(())
     }
 
     /// The effective `[mesh]` section: what was written, with an unset

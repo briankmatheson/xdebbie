@@ -176,6 +176,7 @@ pub fn router(app: App) -> Router {
         .route("/volumes/{id}/detach", post(detach_volume))
         .route("/volumes/{id}/grow", post(grow_volume))
         .route("/qos", get(qos))
+        .route("/shares", get(list_shares))
         .route("/token/rotate", post(rotate_token))
         .layer(middleware::from_fn_with_state(
             app.clone(),
@@ -906,6 +907,7 @@ struct DrainPlan {
 async fn drain(State(a): State<App>, Path(n): Path<String>) -> R<Json<DrainPlan>> {
     let stale = a.cfg.host_stale_secs;
     let policy = a.cfg.policy;
+    let max_vms = a.cfg.max_vms_per_box;
     let inflight = ledger_totals(&a.abe_ledger);
     a.store
         .update(|s| {
@@ -930,7 +932,7 @@ async fn drain(State(a): State<App>, Path(n): Path<String>) -> R<Json<DrainPlan>
                         .insert(vm.spec.name.clone(), format!("phase {:?}", vm.phase));
                     continue;
                 }
-                match place(
+                match place_capped(
                     &vm.spec,
                     &hosts,
                     &vms,
@@ -938,6 +940,7 @@ async fn drain(State(a): State<App>, Path(n): Path<String>) -> R<Json<DrainPlan>
                     |h| h.is_healthy(Utc::now(), stale),
                     Some(id),
                     &inflight,
+                    max_vms,
                 ) {
                     Ok(r) => {
                         plan.moves.insert(vm.spec.name.clone(), r[0].host.clone());
@@ -992,7 +995,7 @@ async fn dry_run(State(a): State<App>, Json(spec): Json<VmSpec>) -> R<Json<Vec<S
     let stale = a.cfg.host_stale_secs;
     let hosts = hosts_for_placement(&s.hosts, Utc::now(), stale);
     let vms: Vec<Vm> = s.vms.into_values().collect();
-    place(
+    place_capped(
         &spec,
         &hosts,
         &vms,
@@ -1000,6 +1003,7 @@ async fn dry_run(State(a): State<App>, Json(spec): Json<VmSpec>) -> R<Json<Vec<S
         |h| h.is_healthy(Utc::now(), stale),
         None,
         &ledger_totals(&a.abe_ledger),
+        a.cfg.max_vms_per_box,
     )
     .map(|r| {
         Json(
@@ -1094,6 +1098,12 @@ struct VersionInfo {
     version: &'static str,
     hostname: String,
     features: Vec<&'static str>,
+}
+
+/// `GET /v1/shares`: every box's address share and the blocks in
+/// quarantine (shares.rs); followers mirror it.
+async fn list_shares(State(a): State<App>) -> Json<crate::shares::Shares> {
+    Json(a.store.read().await.shares)
 }
 
 /// `GET /v1/network`: overlay addressing config and DHCP responder status.
@@ -1244,6 +1254,7 @@ async fn migrate(
 ) -> R<(StatusCode, Json<Vm>)> {
     let stale = a.cfg.host_stale_secs;
     let policy = a.cfg.policy;
+    let max_vms = a.cfg.max_vms_per_box;
     let inflight = ledger_totals(&a.abe_ledger);
     a.store
         .update(|s| {
@@ -1256,7 +1267,7 @@ async fn migrate(
             let mut spec = vm.spec.clone();
             spec.placement.host = req.host.clone();
             let cur = vm.host.clone();
-            let target = place(
+            let target = place_capped(
                 &spec,
                 &hosts,
                 &vms,
@@ -1264,6 +1275,7 @@ async fn migrate(
                 |h| h.is_healthy(Utc::now(), stale) && Some(&h.name) != cur.as_ref(),
                 Some(id),
                 &inflight,
+                max_vms,
             )
             .map_err(|e| ApiErr(StatusCode::UNPROCESSABLE_ENTITY, e.to_string()))?;
             vm.migrate_to = Some(target[0].host.clone());

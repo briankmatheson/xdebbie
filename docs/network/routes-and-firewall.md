@@ -94,6 +94,26 @@ networks. Absent means the three above; `[]` turns the feature off and
 removes the ones the daemon installed. Each entry is an IPv4 network,
 `a.b.c.d/n` with no host bits set and n from 1 to 32.
 
+### The storage gate
+
+With `[network] storage_cidr` set, every box checks the kernel (not the
+configuration) at start and every 30 seconds for a blackhole route that
+covers the whole storage network: `ip -j -4 route show type blackhole`,
+any metric, any owner. Until one is there, nothing about storage
+addressing is switched on (abe's address and name on the storage network,
+its DNS and its listen list; see `specs/abe-storage-addr.md` for what is
+built so far). While it is missing, xdebbied logs at ERROR (at the first
+check, on each change, and every ten minutes) and `GET /v1/network` shows
+it:
+
+```json
+"storage": {"cidr": "10.24.0.0/16", "enabled": false, "checked": 1764331200,
+            "error": "no blackhole route covers storage_cidr 10.24.0.0/16, ..."}
+```
+
+It opens by itself once the route appears (the mesh adds it unless
+`blackholes` leaves 10.24 out), and closes again if the route goes.
+
 **Plain underlay.** Without the managed WireGuard the underlay is yours, so
 a listed network that holds any peer's `remote` is skipped: a blackhole
 there could beat your route to that peer.

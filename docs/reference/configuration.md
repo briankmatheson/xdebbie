@@ -31,7 +31,7 @@ Rules that apply to the whole file:
   carries over `advertise_url`, the three one-endpoint token files,
   `tls_cert`, `tls_key`, `ca_url`, `enable_discovery`, `multicast_addr`,
   `discovery_accept_unsigned`, `policy`, `reconcile_interval_secs`,
-  `host_stale_secs`, `api_overrides_configfile`, `volume_group`,
+  `host_stale_secs`, `max_vms_per_box`, `api_overrides_configfile`, `volume_group`,
   `thin_pool` and the `[network]`, `[mesh]`, `[clients]` and `[[hosts]]`
   tables. Each kept value goes on its own line in its own section, under
   that section's comments. A kept value that differs from the new file's
@@ -62,6 +62,7 @@ Rules that apply to the whole file:
 | `policy` | `"spread"` or `"pack"` | `"spread"` | `"spread"` | Placement policy. `spread` prefers the emptiest host; `pack` the fullest. |
 | `reconcile_interval_secs` | integer | `5` | commented out | Seconds between reconcile passes on the leader. |
 | `host_stale_secs` | integer | `60` | commented out | A host not reached for this long is unhealthy and gets no new VMs. |
+| `max_vms_per_box` | integer | `250` | commented out | Hard cap on VMs per box: placement and migration refuse a box that runs this many (`vm cap per box`). Must fit `[network] box_share_prefix` (250 fits a /24). |
 | `virsh` | string | `"virsh"` | commented out | The `virsh` binary. |
 | `nvme` | string | `"nvme"` | commented out | The `nvme` binary, for ABE disks. |
 | `qemu_img` | string | `"qemu-img"` | commented out | The `qemu-img` binary, for ABE disks. |
@@ -94,7 +95,8 @@ See [Addresses and DHCP](../network/addresses-and-dhcp.md).
 | `reserve_from_dns` | array of `{ zone, server }` | `[]` | Zones whose A records inside `cidr` are reserved too. `server` is an IP address (optionally `IP:PORT`) that allows zone transfers. Refreshed every minute. |
 | `upstream_dns` | array of IPv4 | `[]` | Where VM DNS queries to the gateway are forwarded (DNAT to the first entry). Bootstrap writes the first box's resolver; joining boxes copy it. Empty: VMs have no DNS. |
 | `mesh_routed` | boolean | `false` | Let routed mesh peers (xdj without Geneve) open connections to this box's VMs. `PUT /v1/settings` changes it at runtime. |
-| `storage_cidr` | CIDR | unset | The storage network for `[[hosts]] storage_bridge`, for example `10.24.0.0/16`. Same prefix length as `cidr`. |
+| `storage_cidr` | CIDR | unset | The storage network for `[[hosts]] storage_bridge`, for example `10.24.0.0/16`. Same prefix length as `cidr`. Storage addressing waits for a blackhole route over it in the kernel ([the storage gate](../network/routes-and-firewall.md#the-storage-gate)). |
+| `box_share_prefix` | integer | `24` | Size of each box's address share, the same block in `cidr` and `storage_cidr`, stacked by the leader (`specs/abe-storage-addr.md`). Between `cidr`'s prefix and 30. |
 | `dhcp` | boolean | `true` | Run the DHCP responder. `false` allocates addresses only. |
 | `bridge` | string | the mesh bridge, else the first host's bridge | Bridge the responder listens on. |
 | `lease_secs` | integer | `86400` | Lease time offered. Renewals are no-ops, so long is fine. |

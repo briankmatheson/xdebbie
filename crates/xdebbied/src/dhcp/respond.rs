@@ -209,6 +209,7 @@ mod tests {
                 upstream_dns: vec![],
                 mesh_routed: false,
                 storage_cidr: None,
+                box_share_prefix: 24,
                 dhcp: true,
                 bridge: None,
                 lease_secs: DEFAULT_LEASE_SECS,
