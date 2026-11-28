@@ -86,6 +86,42 @@ pub struct Config {
     pub qemu_img: String,
     #[serde(default = "d_nvme_sys")]
     pub nvme_sys: String,
+    /// `nvme connect --ctrl-loss-tmo`: seconds the kernel keeps
+    /// reconnecting a lost abe controller before it gives it up (default
+    /// 600; -1 is for ever, as before 0.25).
+    #[serde(default = "d_ctrl_loss_tmo")]
+    pub nvme_ctrl_loss_tmo_secs: i64,
+    /// `nvme connect --reconnect-delay`: seconds between those reconnects.
+    #[serde(default = "d_reconnect_delay")]
+    pub nvme_reconnect_delay_secs: u64,
+    /// xdebbied's own retries of a claim or connect that failed: the
+    /// first pause (default 1 s), doubling with jitter up to
+    /// `nvme_retry_max_secs` (default 300). A refusal (claim held by
+    /// another box, the port fenced off, a controller lost to another
+    /// holder) is given up once the pause reaches the cap, until two
+    /// admins or an owner approve a retry (docs/storage/fenced-volumes.md).
+    #[serde(default = "d_retry_first")]
+    pub nvme_retry_first_secs: u64,
+    #[serde(default = "d_retry_max")]
+    pub nvme_retry_max_secs: u64,
+    /// Seconds between passes of the NVMe watch (orphans, lost and stuck
+    /// controllers); 0 turns it off. Default 30.
+    #[serde(default = "d_watch")]
+    pub nvme_watch_secs: u64,
+    /// A controller nothing on this box uses is disconnected after this
+    /// long (default 120 s).
+    #[serde(default = "d_grace")]
+    pub nvme_orphan_grace_secs: u64,
+    /// A controller in use and not live this long has its claim read
+    /// (default 120 s).
+    #[serde(default = "d_stuck")]
+    pub nvme_stuck_secs: u64,
+    /// abe's port range (`ABE_PORT_MIN`, `ABE_PORT_MAX`): only NVMe/TCP
+    /// controllers to these ports are ever watched or disconnected.
+    #[serde(default = "d_port_min")]
+    pub abe_port_min: u16,
+    #[serde(default = "d_port_max")]
+    pub abe_port_max: u16,
     /// Command used to build the NoCloud seed ISO. `{out}`, `{user}`,
     /// `{meta}`, `{net}`, `{vendor}` are substituted.
     #[serde(default = "d_seed")]
@@ -150,6 +186,33 @@ fn d_qemu_img() -> String {
 }
 fn d_nvme_sys() -> String {
     "/sys/class/nvme".into()
+}
+fn d_ctrl_loss_tmo() -> i64 {
+    crate::abe::CTRL_LOSS_TMO_SECS
+}
+fn d_reconnect_delay() -> u64 {
+    crate::abe::RECONNECT_DELAY_SECS
+}
+fn d_retry_first() -> u64 {
+    1
+}
+fn d_retry_max() -> u64 {
+    300
+}
+fn d_watch() -> u64 {
+    30
+}
+fn d_grace() -> u64 {
+    120
+}
+fn d_stuck() -> u64 {
+    120
+}
+fn d_port_min() -> u16 {
+    23000
+}
+fn d_port_max() -> u16 {
+    23999
 }
 fn d_api_overrides_configfile() -> bool {
     true
@@ -410,6 +473,29 @@ impl Config {
         }
         tracing::info!(cas = n, client_cert = ident, ca_file = %self.ca_file.display(), peer_ca_dir = %self.peer_ca_dir.display(), "trusted xdebbie CA certificates");
         b.build().expect("reqwest client")
+    }
+
+    /// The backoff for claims and connects (`nvme_retry_*`).
+    pub fn nvme_backoff(&self) -> crate::fenced::Backoff {
+        crate::fenced::Backoff {
+            first: std::time::Duration::from_secs(self.nvme_retry_first_secs.max(1)),
+            cap: std::time::Duration::from_secs(
+                self.nvme_retry_max_secs
+                    .max(self.nvme_retry_first_secs.max(1)),
+            ),
+        }
+    }
+
+    /// The NVMe watch's settings (`nvme_watch_secs` and friends).
+    pub fn nvme_watch(&self) -> crate::fenced::WatchCfg {
+        use std::time::Duration;
+        crate::fenced::WatchCfg {
+            every: Duration::from_secs(self.nvme_watch_secs.max(1)),
+            orphan_grace: Duration::from_secs(self.nvme_orphan_grace_secs),
+            stuck: Duration::from_secs(self.nvme_stuck_secs),
+            ports: self.abe_port_min.min(self.abe_port_max)
+                ..=self.abe_port_max.max(self.abe_port_min),
+        }
     }
 
     /// Directory holding `state.json`, `mesh.json`, ...

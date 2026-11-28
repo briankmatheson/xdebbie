@@ -161,6 +161,7 @@ impl CaBox {
             agent: None,
             settings: None,
             client_config: None,
+            fenced: None,
         };
         let roots = crate::tls::client_roots(&paths.ca_cert, &dir.path().join("no-peer-cas"));
         let sc = crate::tls::server_config(&paths.server_cert, &paths.server_key, roots).unwrap();

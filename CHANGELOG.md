@@ -35,6 +35,38 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   them. Records that disagree on heal are refused and logged at ERROR.
   Existing boxes are adopted on their current /24. Enrolment and delete
   do not use it yet (`specs/abe-storage-addr.md`, "What is left").
+- Fenced volumes (docs/storage/fenced-volumes.md). On 2026-11-28 a box
+  kept ~37 NVMe/TCP controllers to another box's volumes reconnecting
+  every 10 s for hours after the fences went back, and the other box's own
+  controllers sat in the same loop for 15 minutes when abe 0.10 cut them,
+  told to nobody but the kernel log. Now:
+  - **claim before connect**: with abe 0.10 (`claim`), every connect for a
+    VM disk or volume first reads the claim (`GET /claim/ID`) and takes it
+    (`POST /claim/ID` with the epoch, this box's hostname as holder, the
+    VM and `/etc/nvme/hostnqn`), in `refresh_endpoints`, `prepare_disks`,
+    starts and `attach_volume` (the TODOs from 0.24). A claim another box
+    holds is not taken: no connect, the VM does not start, an ERROR line;
+  - **incremental backoff**: a failed claim or connect waits 1 s, 2 s, 4 s
+    ... with 20% jitter, up to 300 s (`nvme_retry_first_secs`,
+    `nvme_retry_max_secs`), instead of trying every pass;
+  - **give up**: a refusal (claim held elsewhere, the port's fence resets
+    the connect, a controller lost to another holder) whose pause reaches
+    the cap is given up, in `fenced.json` beside the state file: no more
+    tries, not even after a restart, until two different admins or one
+    owner approve a retry (`POST /v1/fenced/retry`). An approved retry may
+    take the claim from the box holding it;
+  - **the NVMe watch** (`nvme_watch_secs`, 30; at start too): every box
+    disconnects NVMe/TCP controllers to abe ports (`abe_port_min`-
+    `abe_port_max`) that no VM, volume, domain or process on it uses, after
+    `nvme_orphan_grace_secs` (120). One in use and not live for
+    `nvme_stuck_secs` (120) has its claim read: another holder and nothing
+    has it open, disconnected; a VM here has it open, a split brain: the VM
+    is paused (`virsh suspend`) and the volume given up, then resumed after
+    an approved retry gets it back. Local PCIe disks are never touched;
+  - **reported**: ERROR log lines, and `GET /v1/fenced`, every box's
+    entries gathered by the box asked (box routes `POST
+    /v1/agent/fenced[/retry]`). The settings token opens `/v1/fenced` and
+    `/v1/fenced/retry` too, so a dashboard can show them and send the retry.
 
 ### Changed
 - abe's API port is 2 everywhere (abe's new `ABE_LISTEN` default, and what
@@ -48,6 +80,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   address, `10.222.222.0:2` on the loopback, is local to the box and
   needs no firewall rule; the abe docs set
   `ABE_LISTEN=10.222.222.0:2,10.22.X.1:2` so other boxes still reach it.
+- `nvme connect` uses `--ctrl-loss-tmo 600 --reconnect-delay 10`
+  (`nvme_ctrl_loss_tmo_secs`, `nvme_reconnect_delay_secs`) instead of
+  `--ctrl-loss-tmo -1`: a lost exporter is retried for 10 minutes, then the
+  kernel gives the controller up and the guest sees I/O errors. `-1` keeps
+  the old for-ever behaviour.
 
 ## [0.24.0] - 2026-11-28
 

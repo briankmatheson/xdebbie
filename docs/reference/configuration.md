@@ -74,6 +74,15 @@ Rules that apply to the whole file:
 | `discovery_accept_unsigned` | boolean | `false` | commented out | Also hear unsigned discovery messages. Set it only while a rolling upgrade still has daemons older than signed discovery. |
 | `volume_group` | string | unset | commented-out example | LVM volume group for VM disks. Unset: qcow2 files in the libvirt pool. Set it together with `thin_pool` ([Local disks](../storage/local.md)). |
 | `thin_pool` | string | unset | commented-out example | Thin pool inside `volume_group`. |
+| `nvme_ctrl_loss_tmo_secs` | integer | `600` | commented out | `nvme connect --ctrl-loss-tmo`: how long the kernel keeps reconnecting a lost abe controller before it deletes it. `-1` is for ever (the behaviour before 0.25). See [Fenced volumes](../storage/fenced-volumes.md). |
+| `nvme_reconnect_delay_secs` | integer | `10` | commented out | `nvme connect --reconnect-delay`: seconds between those reconnects. |
+| `nvme_retry_first_secs` | integer | `1` | commented out | First pause after a failed claim or connect; it doubles, with 20% jitter, up to `nvme_retry_max_secs`. |
+| `nvme_retry_max_secs` | integer | `300` | commented out | The cap. A refusal (claim held by another box, port fenced off, controller lost to another holder) is given up there, until two admins or an owner approve a retry. |
+| `nvme_watch_secs` | integer | `30` | commented out | Seconds between passes of the NVMe watch (orphans, lost and stuck controllers); `0` turns it off. |
+| `nvme_orphan_grace_secs` | integer | `120` | commented out | A controller to an abe port that nothing on this box uses is disconnected after this long. |
+| `nvme_stuck_secs` | integer | `120` | commented out | A controller in use that has not been live this long has its claim read. |
+| `abe_port_min` | integer | `23000` | commented out | Lowest abe port (abe's `ABE_PORT_MIN`): only NVMe/TCP controllers to `abe_port_min`-`abe_port_max` are ever watched or disconnected. |
+| `abe_port_max` | integer | `23999` | commented out | Highest abe port (`ABE_PORT_MAX`). |
 
 `policy = "binpack"` is not valid; the value is `"pack"`. (Releases up to
 0.21.0 write a comment that says `"binpack"`.)

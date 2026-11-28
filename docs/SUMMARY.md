@@ -16,6 +16,7 @@
 - [Storage](storage/README.md)
   - [Local disks](storage/local.md)
   - [abe-backed disks](storage/abe.md)
+  - [Fenced volumes](storage/fenced-volumes.md)
   - [Volumes](storage/volumes.md)
   - [Backups](storage/backups.md)
 - [Compute](compute/README.md)

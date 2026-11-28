@@ -122,6 +122,17 @@ pub struct Virsh {
     pub base_locks: Arc<KeyedLock<(String, String)>>,
     /// `[network]`, for the storage NIC's address (`storage_cidr`).
     pub network: Option<crate::dhcp::NetworkConfig>,
+    /// Claims, backoff and give-ups for abe volumes (crate::fenced).
+    pub guard: Arc<crate::fenced::Guard>,
+}
+
+/// One block device of a domain on this box that is an abe volume.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DomDisk {
+    pub uri: String,
+    pub domain: String,
+    pub running: bool,
+    pub id: String,
 }
 
 /// A VM's second NIC, on the host's storage bridge (`virbr-abe`).
@@ -432,15 +443,205 @@ impl Virsh {
     }
 
     /// Attach every disk of an ABE-backed VM on this host (after a host
-    /// reboot the domain still exists but its devices do not).
+    /// reboot the domain still exists but its devices do not), each
+    /// claimed first.
     async fn ensure_connected(&self, vm: &Vm) -> Result<()> {
         for d in &vm.disks {
-            self.nvme.connect(d).await?;
+            let mut d = d.clone();
+            let what = format!("vm {} {}", vm.spec.name, role_word(d.role));
+            self.claim_connect(&mut d, Some(vm), &what).await?;
             self.nvme
-                .wait_dev(d, std::time::Duration::from_secs(15))
+                .wait_dev(&d, std::time::Duration::from_secs(15))
                 .await?;
         }
         Ok(())
+    }
+
+    /// Take `d`'s claim for this box (abe >= 0.10), then `nvme connect`.
+    /// A no-op when it is connected already. Refused while
+    /// [`crate::fenced::Guard`] backs off or has given up on it; every
+    /// failure is recorded there.
+    pub async fn claim_connect(&self, d: &mut Disk, vm: Option<&Vm>, what: &str) -> Result<()> {
+        if self.nvme.connected(d.nqn()) {
+            return Ok(());
+        }
+        let takeover = self.guard.gate(&d.id)?;
+        if !self
+            .guard
+            .touched_within(&d.id, std::time::Duration::from_secs(60))
+        {
+            self.claim(d, vm, what, takeover).await?;
+        }
+        if let Err(e) = self.nvme.connect(d).await {
+            let msg = format!("{e:#}");
+            let kind = match abe::connect_failure(&msg) {
+                abe::ConnectFailure::Refused => crate::fenced::Kind::Fenced,
+                abe::ConnectFailure::Other => crate::fenced::Kind::Unreachable,
+            };
+            return Err(self.guard.failed(crate::fenced::Failure {
+                id: d.id.clone(),
+                server: d.server.clone(),
+                what: what.to_string(),
+                kind,
+                holder: None,
+                error: if kind == crate::fenced::Kind::Fenced {
+                    format!("{msg} (the port's fence admits another address)")
+                } else {
+                    msg
+                },
+            }));
+        }
+        self.guard.touch(&d.id);
+        self.guard.ok(&d.id);
+        Ok(())
+    }
+
+    /// Claim `d` for this box: read the claim, and take it with that epoch
+    /// unless another box holds it. `takeover` (a retry people approved)
+    /// takes it from that box too. Updates `d`'s port and address from
+    /// abe's reply. An abe without claims: nothing to do (the caller's
+    /// `GET /id` placed the fence). Failures are recorded in the guard.
+    pub async fn claim(
+        &self,
+        d: &mut Disk,
+        vm: Option<&Vm>,
+        what: &str,
+        takeover: bool,
+    ) -> Result<()> {
+        use crate::fenced::{Failure, Kind};
+        let fail = |kind: Kind, holder: Option<String>, error: String| {
+            self.guard.failed(Failure {
+                id: d.id.clone(),
+                server: d.server.clone(),
+                what: what.to_string(),
+                kind,
+                holder,
+                error,
+            })
+        };
+        match self.abe.has(&d.server, "claim").await {
+            Ok(true) => {}
+            Ok(false) => return Ok(()),
+            Err(e) => return Err(fail(Kind::Unreachable, None, format!("{e:#}"))),
+        }
+        let me = self.guard.me.clone();
+        let cur = match self.abe.claim_get(&d.server, &d.id).await {
+            Ok(c) => c,
+            Err(e) => return Err(fail(Kind::Unreachable, None, format!("{e:#}"))),
+        };
+        if let Some(h) = cur.holder.as_deref().filter(|h| *h != me) {
+            if !takeover {
+                return Err(fail(
+                    Kind::ClaimRefused,
+                    Some(h.to_string()),
+                    format!(
+                        "abe {} says {h} holds volume {} (epoch {}, vm {}, since {}); not connecting, not taking it",
+                        d.server,
+                        d.id,
+                        cur.epoch,
+                        cur.vm.as_deref().unwrap_or("-"),
+                        cur.since.as_deref().unwrap_or("-")
+                    ),
+                ));
+            }
+            tracing::warn!(volume = %d.id, holder = %h, "taking volume {} from {h}: a retry was approved", d.id);
+        }
+        let req = abe::ClaimReq {
+            holder: me.clone(),
+            vm: vm.map(|v| v.id.to_string()),
+            expect_epoch: cur.epoch,
+            hostnqn: self.nvme.hostnqn(),
+        };
+        match self.abe.claim(&d.server, &d.id, &req).await {
+            Ok(abe::ClaimOutcome::Won(e, c)) => {
+                tracing::info!(volume = %d.id, epoch = c.epoch, "claimed volume {} for {me} at epoch {}", d.id, c.epoch);
+                if e.port != d.port || e.traddr != d.traddr {
+                    tracing::warn!(volume = %d.id, "abe moved {} from {}:{} to {}:{}", d.id, d.traddr, d.port, e.traddr, e.port);
+                    // A controller may still be retrying the old port.
+                    if let Err(err) = self.nvme.disconnect_force(d.nqn()).await {
+                        tracing::warn!(id = %d.id, "dropping the stale controller: {err:#}");
+                    }
+                    d.traddr = e.traddr;
+                    d.port = e.port;
+                }
+                self.guard.touch(&d.id);
+                Ok(())
+            }
+            // An earlier claim of ours landed and its reply was lost.
+            Ok(abe::ClaimOutcome::Lost(c)) if c.holder.as_deref() == Some(me.as_str()) => {
+                self.guard.touch(&d.id);
+                Ok(())
+            }
+            Ok(abe::ClaimOutcome::Lost(c)) => Err(fail(
+                Kind::ClaimRefused,
+                c.holder.clone(),
+                format!(
+                    "abe {} refused the claim on {} (409): {} took it at epoch {}",
+                    d.server,
+                    d.id,
+                    c.holder
+                        .as_deref()
+                        .map(str::to_string)
+                        .unwrap_or_else(|| format!(
+                            "an unclaimed move from {}",
+                            c.client.as_deref().unwrap_or("?")
+                        )),
+                    c.epoch
+                ),
+            )),
+            Err(e) => Err(fail(Kind::Unreachable, None, format!("{e:#}"))),
+        }
+    }
+
+    /// Every abe disk of every domain on `hosts` (this box's own), from
+    /// libvirt.
+    pub async fn domain_disks(&self, hosts: &[Host]) -> Result<Vec<DomDisk>> {
+        let mut out = vec![];
+        for h in hosts {
+            let all = self.run(&h.uri, &["list", "--all", "--name"]).await?;
+            let running: std::collections::BTreeSet<String> = self
+                .run(&h.uri, &["list", "--name"])
+                .await?
+                .lines()
+                .map(|l| l.trim().to_string())
+                .collect();
+            for dom in all.lines().map(str::trim).filter(|l| !l.is_empty()) {
+                let blk = parse_domblklist(&self.run(&h.uri, &["domblklist", dom]).await?);
+                for (_, src) in blk {
+                    if let Some(id) = crate::fenced::id_of_dev(&src) {
+                        out.push(DomDisk {
+                            uri: h.uri.clone(),
+                            domain: dom.to_string(),
+                            running: running.contains(dom),
+                            id,
+                        });
+                    }
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// Pause a domain (`virsh suspend`): its memory and state are kept;
+    /// `virsh resume` goes on where it stopped.
+    pub async fn suspend(&self, uri: &str, dom: &str) -> Result<()> {
+        self.run(uri, &["suspend", dom]).await.map(drop)?;
+        tracing::error!(domain = %dom, "paused {dom}: another box holds one of its volumes (split brain); it stays paused until a retry is approved");
+        Ok(())
+    }
+
+    /// Resume what a split brain paused, once the volume is back.
+    pub async fn resume_paused(&self, e: &crate::fenced::Entry) {
+        for p in &e.paused {
+            match self.run(&p.uri, &["resume", &p.domain]).await {
+                Ok(_) => {
+                    tracing::warn!(domain = %p.domain, volume = %e.id, "resumed {} after the approved retry got volume {} back", p.domain, e.id)
+                }
+                Err(err) => {
+                    tracing::error!(domain = %p.domain, "resuming after the approved retry: {err:#}")
+                }
+            }
+        }
     }
 
     /// Detach and delete every disk. All of them are attempted; the first
@@ -453,6 +654,9 @@ impl Virsh {
                 self.abe.delete(&d.server, &d.id).await
             }
             .await;
+            if r.is_ok() {
+                self.guard.forget(&d.id);
+            }
             if let Err(e) = r {
                 tracing::warn!(vm = %vm.spec.name, disk = ?d.role, id = %d.id, "releasing disk: {e:#}");
                 first_err.get_or_insert(e);
@@ -674,6 +878,15 @@ impl Virsh {
             .await
             .with_context(|| format!("cloning base {base_id} for {} on {server}", vm.spec.name))?;
         Ok((base_id, e))
+    }
+}
+
+/// `root`, `data`, `volume`: how a log line names a disk's role.
+fn role_word(r: DiskRole) -> &'static str {
+    match r {
+        DiskRole::Root => "root",
+        DiskRole::Data => "data",
+        DiskRole::Volume => "volume",
     }
 }
 
@@ -1292,14 +1505,20 @@ impl Hypervisor for Virsh {
     }
 
     async fn refresh_endpoints(&self, host: &Host, disks: &mut Vec<Disk>) -> Result<bool> {
-        // TODO(xdebbie#64, abe#22): claim the volume for this host before
-        // connecting. abe is getting exclusive claims with an epoch, and
-        // will cut an old holder's connections when a new one is admitted,
-        // so a second copy of a VM can never write to the same disk. The
-        // claim API lands in abe first; asking for it here is a follow-up.
+        // An abe with claims: the claim is taken here, before anything
+        // connects (xdebbie#64, abe#22); its reply says where the volume
+        // is. Without: `GET /id`, as before.
         let mut changed = false;
         for d in disks.iter_mut() {
             if self.nvme.connected(d.nqn()) {
+                continue;
+            }
+            if self.abe.has(&d.server, "claim").await.unwrap_or(false) {
+                let before = (d.traddr.clone(), d.port.clone());
+                let takeover = self.guard.gate(&d.id)?;
+                let what = format!("{} disk {}", role_word(d.role), d.id);
+                self.claim(d, None, &what, takeover).await?;
+                changed |= before != (d.traddr.clone(), d.port.clone());
                 continue;
             }
             let e = self
@@ -1315,7 +1534,7 @@ impl Hypervisor for Virsh {
                 "abe moved {} from {}:{} to {}:{}; record updated",
                 d.id, d.traddr, d.port, e.traddr, e.port
             );
-            // A controller may still be retrying the old port for ever.
+            // A controller may still be retrying the old port.
             if let Err(err) = self.nvme.disconnect_force(d.nqn()).await {
                 tracing::warn!(id = %d.id, "dropping the stale controller: {err:#}");
             }
@@ -1336,11 +1555,6 @@ impl Hypervisor for Virsh {
                 host.name
             )
         })?;
-        // TODO(xdebbie#64, abe#22): claim the volume for this host before
-        // connecting. abe is getting exclusive claims with an epoch, and
-        // will cut an old holder's connections when a new one is admitted,
-        // so a second copy of a VM can never write to the same disk. The
-        // claim API lands in abe first; asking for it here is a follow-up.
         let named = self.abe.has(server, "name").await?;
         let thin = self.abe.has(server, "base").await? && self.abe.has(server, "clone").await?;
         let mk = |role: DiskRole, e: abe::Export, bytes: u64, origin: Option<String>| Disk {
@@ -1377,7 +1591,8 @@ impl Hypervisor for Virsh {
             disks.push(mk(DiskRole::Data, e, bytes, None));
         }
         for d in disks.iter_mut() {
-            self.nvme.connect(d).await?;
+            let what = format!("vm {} {}", vm.spec.name, role_word(d.role));
+            self.claim_connect(d, Some(vm), &what).await?;
             let dev = self
                 .nvme
                 .wait_dev(d, std::time::Duration::from_secs(15))
@@ -1491,13 +1706,17 @@ impl Hypervisor for Virsh {
                 host.name
             );
         }
-        // TODO(xdebbie#64, abe#22): claim the volume for this host before
-        // connecting. abe is getting exclusive claims with an epoch, and
-        // will cut an old holder's connections when a new one is admitted,
-        // so a second copy of a VM can never write to the same disk. The
-        // claim API lands in abe first; asking for it here is a follow-up.
-        let d = vol.disk();
-        self.nvme.connect(&d).await?;
+        let mut d = vol.disk();
+        let what = format!(
+            "volume {} of vm {}",
+            if vol.name.is_empty() {
+                &vol.id
+            } else {
+                &vol.name
+            },
+            vm.spec.name
+        );
+        self.claim_connect(&mut d, Some(vm), &what).await?;
         let dev = self
             .nvme
             .wait_dev(&d, std::time::Duration::from_secs(15))
@@ -1557,7 +1776,9 @@ impl Hypervisor for Virsh {
                 tracing::info!(vm = %att.vm, volume = %vol.id, target = %t, "detached volume");
             }
         }
-        self.nvme.disconnect(vol.disk().nqn()).await
+        self.nvme.disconnect(vol.disk().nqn()).await?;
+        self.guard.forget(&vol.id);
+        Ok(())
     }
 
     async fn tap_owners(&self, host: &Host) -> Result<HashMap<String, String>> {

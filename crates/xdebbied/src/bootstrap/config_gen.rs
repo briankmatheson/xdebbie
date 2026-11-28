@@ -342,6 +342,28 @@ fn storage_block() -> Block {
     );
     lines.push(example("volume_group", s("vg0"), "an LVM volume group"));
     lines.push(example("thin_pool", s("thin"), "a thin pool in it"));
+    lines.extend(comments(
+        "abe volumes over NVMe/TCP (docs/storage/fenced-volumes.md). The\n\
+         kernel retries a lost controller every nvme_reconnect_delay_secs\n\
+         for nvme_ctrl_loss_tmo_secs (-1: for ever), then gives it up.\n\
+         xdebbied claims a volume before it connects, and backs off a\n\
+         failed claim or connect from nvme_retry_first_secs, doubling to\n\
+         nvme_retry_max_secs. A refusal (another box holds the claim, the\n\
+         port is fenced off) is given up at the cap, until two admins or\n\
+         an owner approve a retry. Every nvme_watch_secs (0: off) it\n\
+         disconnects controllers to abe ports that nothing here uses\n\
+         (after nvme_orphan_grace_secs) and reads the claim of one in use\n\
+         that has not been live for nvme_stuck_secs.",
+    ));
+    lines.push(default("nvme_ctrl_loss_tmo_secs", "600", ""));
+    lines.push(default("nvme_reconnect_delay_secs", "10", ""));
+    lines.push(default("nvme_retry_first_secs", "1", ""));
+    lines.push(default("nvme_retry_max_secs", "300", ""));
+    lines.push(default("nvme_watch_secs", "30", ""));
+    lines.push(default("nvme_orphan_grace_secs", "120", ""));
+    lines.push(default("nvme_stuck_secs", "120", ""));
+    lines.push(default("abe_port_min", "23000", "abe's ABE_PORT_MIN"));
+    lines.push(default("abe_port_max", "23999", "abe's ABE_PORT_MAX"));
     Block {
         lines,
         ..Block::default()

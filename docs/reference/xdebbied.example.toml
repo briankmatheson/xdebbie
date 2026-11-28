@@ -92,6 +92,26 @@ host_stale_secs = 60                # unheard this long: no new VMs
 # are set per host: [[hosts]] abe (docs/storage/abe.md).
 volume_group = "abe"                # an LVM volume group
 thin_pool = "abe"                   # a thin pool in it
+# abe volumes over NVMe/TCP (docs/storage/fenced-volumes.md). The
+# kernel retries a lost controller every nvme_reconnect_delay_secs
+# for nvme_ctrl_loss_tmo_secs (-1: for ever), then gives it up.
+# xdebbied claims a volume before it connects, and backs off a
+# failed claim or connect from nvme_retry_first_secs, doubling to
+# nvme_retry_max_secs. A refusal (another box holds the claim, the
+# port is fenced off) is given up at the cap, until two admins or
+# an owner approve a retry. Every nvme_watch_secs (0: off) it
+# disconnects controllers to abe ports that nothing here uses
+# (after nvme_orphan_grace_secs) and reads the claim of one in use
+# that has not been live for nvme_stuck_secs.
+# nvme_ctrl_loss_tmo_secs = 600
+# nvme_reconnect_delay_secs = 10
+# nvme_retry_first_secs = 1
+# nvme_retry_max_secs = 300
+# nvme_watch_secs = 30
+# nvme_orphan_grace_secs = 120
+# nvme_stuck_secs = 120
+# abe_port_min = 23000              # abe's ABE_PORT_MIN
+# abe_port_max = 23999              # abe's ABE_PORT_MAX
 
 # --- Tools ----------------------------------------------------------
 # Programs xdebbied runs, found on PATH.
