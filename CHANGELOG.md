@@ -21,6 +21,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   `<host>.<storage zone>`; abe listens on `10.222.222.0:2,10.24.<box>.1:2`;
   and a small authoritative responder for the storage zone that answers
   queries and transfers only from `storage_cidr`. Tested, not wired yet.
+- `max_vms_per_box` (default 250): a hard cap on VMs per box. Placement,
+  migrate-all, live migration and the dry run refuse a box that runs that
+  many (`vm cap per box (max_vms_per_box)`); the config refuses a cap that
+  does not fit `[network] box_share_prefix`.
+- Box address shares: `[network] box_share_prefix` (default 24) and a
+  `shares` key in the store, served at `GET /v1/shares` and merged (never
+  replaced) by followers. A share is the same aligned block of the overlay
+  and the storage network; the leader stacks them lowest first, a box
+  keeps its share for life, and new shares and frees need a leader that
+  hears a majority (the partition fence), so a split mesh never hands out
+  the same block twice. Freed blocks wait 25 h and until nothing uses
+  them. Records that disagree on heal are refused and logged at ERROR.
+  Existing boxes are adopted on their current /24. Enrolment and delete
+  do not use it yet (`specs/abe-storage-addr.md`, "What is left").
 
 ### Changed
 - abe's API port is 2 everywhere (abe's new `ABE_LISTEN` default, and what

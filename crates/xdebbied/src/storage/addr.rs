@@ -2,13 +2,13 @@
 //! A box's address and name on the storage network, and what abe is told
 //! to listen on (specs/abe-storage-addr.md).
 //!
-//! The address is the first of the box's block in `[network] storage_cidr`:
-//! box *N* has `10.24.N.1`, which is the address bootstrap already gives
-//! the host on its storage bridge (`ensure_storage_networks`). The leader
-//! allocates box ids, keeps them while the box exists and never hands a
-//! present one to another host (enroll.rs), so the storage address is
-//! leader-assigned, stable across leader changes and never reused while a
-//! box exists, without a second allocator to keep in step.
+//! The address is the first of the box's share (shares.rs) in
+//! `[network] storage_cidr`: a box with share +1280/24 has `10.24.5.1`.
+//! Existing boxes are adopted with the /24 their box id gave them, which
+//! is also what bootstrap puts on the storage bridge today
+//! (`ensure_storage_networks`), so box *N* keeps `10.24.N.1`. Shares are
+//! handed out and freed only by a leader with a majority and never change
+//! while a box exists, so neither does the address.
 //!
 //! Clients reach abe by name, `<host>.<zone>`, so readdressing a box
 //! changes one DNS record, not every `abe` URL in every store.
@@ -26,9 +26,9 @@ pub const ABE_PORT: u16 = 2;
 /// abe's own default listen address: on the box's loopback, local only.
 pub const ABE_LOCAL_LISTEN: &str = "10.222.222.0:2";
 
-/// Box `box_id`'s address on the storage network: its block's first.
-pub fn host_addr(storage: Cidr, box_id: u8) -> Result<Ipv4Addr> {
-    Ok(crate::bootstrap::addr::box_block(&storage, box_id)?.bridge)
+/// A box's address on the storage network: its share's first.
+pub fn host_addr(storage: Cidr, share: crate::shares::Block) -> Result<Ipv4Addr> {
+    share.host_addr(storage).map_err(|e| anyhow::anyhow!("{e}"))
 }
 
 /// One DNS label from a host name: lowercase, `[a-z0-9-]`, no leading or
@@ -109,28 +109,31 @@ mod tests {
     }
 
     #[test]
-    fn a_box_has_its_blocks_first_address_and_two_boxes_never_share() {
+    fn a_box_has_its_shares_first_address_and_two_boxes_never_share() {
+        use crate::shares::Block;
         let s = c("10.24.0.0/16");
-        assert_eq!(host_addr(s, 0).unwrap(), Ipv4Addr::new(10, 24, 0, 1));
-        assert_eq!(host_addr(s, 5).unwrap(), Ipv4Addr::new(10, 24, 5, 1));
-        let all: std::collections::BTreeSet<_> =
-            (0..=255u8).map(|b| host_addr(s, b).unwrap()).collect();
-        assert_eq!(all.len(), 256, "unique per box id");
-        assert!(all.iter().all(|a| s.contains_host(*a)));
-        assert!(
-            host_addr(c("10.24.0.0/24"), 1).is_err(),
-            "no room for box 1"
+        assert_eq!(
+            host_addr(s, Block::of_box_id(0)).unwrap(),
+            Ipv4Addr::new(10, 24, 0, 1)
         );
-    }
-
-    #[test]
-    fn the_address_follows_the_box_id_not_the_leader() {
-        // The leader that allocated the id and the one that computes the
-        // address need not be the same box: same id, same address.
-        let s = c("10.24.0.0/16");
-        let on_old_leader = host_addr(s, 7).unwrap();
-        let on_new_leader = host_addr(s, 7).unwrap();
-        assert_eq!(on_old_leader, on_new_leader);
+        assert_eq!(
+            host_addr(s, Block::of_box_id(5)).unwrap(),
+            Ipv4Addr::new(10, 24, 5, 1)
+        );
+        let all: std::collections::BTreeSet<_> = (0..=255u8)
+            .map(|b| host_addr(s, Block::of_box_id(b)).unwrap())
+            .collect();
+        assert_eq!(all.len(), 256, "unique per share");
+        assert!(all.iter().all(|a| s.contains_host(*a)));
+        let wide = Block {
+            offset: 512,
+            prefix: 23,
+        };
+        assert_eq!(host_addr(s, wide).unwrap(), Ipv4Addr::new(10, 24, 2, 1));
+        assert!(
+            host_addr(c("10.24.0.0/24"), Block::of_box_id(1)).is_err(),
+            "outside"
+        );
     }
 
     #[test]

@@ -82,6 +82,8 @@ impl Mirror {
         let hosts: Vec<Host> = self.get(leader, "/v1/hosts").await?;
         let vms: Vec<Vm> = self.get(leader, "/v1/vms").await?;
         let volumes: Vec<Volume> = self.get(leader, "/v1/volumes").await?;
+        // A leader older than shares answers 404: keep ours.
+        let shares: Option<crate::shares::Shares> = self.get(leader, "/v1/shares").await.ok();
         // Leadership may have moved while we fetched: never write over a
         // store the reconciler has started driving.
         if self.leadership.is_leader().await {
@@ -105,7 +107,27 @@ impl Mirror {
         }
         let next_vms: BTreeMap<_, _> = vms.into_iter().map(|v| (v.id, v)).collect();
         let next_vols: BTreeMap<_, _> = volumes.into_iter().map(|v| (v.id.clone(), v)).collect();
-        if cur.hosts == next_hosts && cur.vms == next_vms && cur.volumes == next_vols {
+        // Shares are merged, never replaced: a heal or a leader change must
+        // not renumber any box (shares.rs).
+        let mut next_shares = cur.shares.clone();
+        let conflicts = shares
+            .as_ref()
+            .map(|sh| next_shares.merge(sh))
+            .unwrap_or_default();
+        for c in &conflicts {
+            tracing::error!(
+                host = %c.host,
+                ours = ?c.ours,
+                theirs = ?c.theirs,
+                "address shares disagree with the leader's; not merged, both boxes stay on their current ranges: {}",
+                c.why
+            );
+        }
+        if cur.hosts == next_hosts
+            && cur.vms == next_vms
+            && cur.volumes == next_vols
+            && cur.shares == next_shares
+        {
             return Ok(false);
         }
         self.store
@@ -113,6 +135,7 @@ impl Mirror {
                 s.hosts = next_hosts;
                 s.vms = next_vms;
                 s.volumes = next_vols;
+                s.shares = next_shares;
             })
             .await?;
         Ok(true)

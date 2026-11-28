@@ -138,6 +138,11 @@ pub struct NetworkConfig {
     /// host's own address there is its box block's first (10.24.<box>.1).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub storage_cidr: Option<Cidr>,
+    /// Size of each box's address share in `cidr` and `storage_cidr`
+    /// (shares.rs): the leader stacks one aligned block of this prefix per
+    /// box. /24 holds 253 addresses, enough for `max_vms_per_box` = 250.
+    #[serde(default = "d_share_prefix")]
+    pub box_share_prefix: u8,
     /// Run the DHCP responder on `bridge`. Off = allocate only.
     #[serde(default = "d_true")]
     pub dhcp: bool,
@@ -164,6 +169,9 @@ pub struct NetworkConfig {
 
 fn d_true() -> bool {
     true
+}
+fn d_share_prefix() -> u8 {
+    crate::shares::DEFAULT_SHARE_PREFIX
 }
 fn d_lease() -> u32 {
     DEFAULT_LEASE_SECS
@@ -213,6 +221,13 @@ impl NetworkConfig {
             if s.network == self.cidr.network {
                 bail!("network.storage_cidr {s} is the overlay itself");
             }
+        }
+        if self.box_share_prefix < self.cidr.prefix || self.box_share_prefix > 30 {
+            bail!(
+                "network.box_share_prefix /{} must be between the overlay's /{} and /30",
+                self.box_share_prefix,
+                self.cidr.prefix
+            );
         }
         if self.lease_secs < 60 {
             bail!("network.lease_secs must be >= 60");
@@ -361,6 +376,7 @@ mod tests {
             upstream_dns: vec![],
             mesh_routed: false,
             storage_cidr: None,
+            box_share_prefix: 24,
             dhcp: true,
             bridge: None,
             lease_secs: DEFAULT_LEASE_SECS,

@@ -1,8 +1,9 @@
 # abe on the storage network: address, name, gate
 
-Status: part built. This PR has the blackhole gate (wired), the address,
-name and `ABE_LISTEN` rules (pure, tested, not wired) and the storage DNS
-responder (tested, not wired). Section 9 lists what is left and the
+Status: part built. This PR has the blackhole gate and the VM cap
+(wired); box shares, stored and mirrored, but not yet used to allocate
+(section 5); the address, name and `ABE_LISTEN` rules (pure, tested, not
+wired); and the storage DNS responder (tested, not wired). Section 9 lists what is left and the
 decisions it needs.
 
 The ask (2026-11-28), in order:
@@ -48,8 +49,8 @@ Every step waits for the one before it:
    (section 3).
 2. **DNS.** The box serves the storage zone on its storage address
    (section 4).
-3. **Address.** The box's storage address is 10.24.N.1 on `virbr-abe`
-   (section 5).
+3. **Address.** The box's storage address is the first of its share,
+   10.24.S.1 on `virbr-abe` (section 5).
 4. **abe.** abe listens on `10.222.222.0:2,10.24.N.1:2` and its cert
    names the address (sections 6 and 7).
 5. **URL.** The host record's `abe` becomes `https://<host>.<zone>:2`
@@ -83,8 +84,9 @@ written is undone automatically. The status shows the gate closed.
 - **Records:** `<label>.<zone> A 10.24.N.1` for every box, plus SOA and NS.
   The label is the host name's first part, cleaned (`storage::addr::label`).
   The serial is the store's revision, or the time of the last change.
-- **Source of truth:** the leader. It knows host to box id from enrollment.
-  Followers need the box id to build the zone. Recommended: the leader
+- **Source of truth:** the leader's shares (section 5), which followers
+  already mirror (`GET /v1/shares`), so every box can build the zone.
+  Recommended: the leader
   publishes the zone itself, as a small `storageZone` list in the store
   that followers already mirror. Each box then serves the same zone, and
   no box depends on another box for lookups.
@@ -105,29 +107,114 @@ written is undone automatically. The status shows the gate closed.
 - **Firewall:** add 53/udp and 53/tcp on `virbr-abe` from `storage_cidr`,
   next to abe's ports. Nothing on the LAN.
 
-## 5. The address (rule built: storage/addr.rs)
+## 5. Box shares and the address (built: shares.rs, storage/addr.rs, the VM cap)
 
-`host_addr(storage_cidr, box_id)` is 10.24.N.1, the address bootstrap
-already puts on `virbr-abe`. This is the design choice in place of a
-second allocator:
+The user's rule (2026-11-28): "default hard max of 250 VMs per machine,
+each box gets assigned a configurable share of the network, defaulting
+to /24. Networks are stacked in by the leader, removed and reassigned
+when boxes are deleted from the mesh." And: "if the mesh is down, a
+disconnected box or split up mesh should become its own leader but make
+sure it keeps the address range the same."
 
-- The leader assigns the box id, and the address follows from it. It is
-  therefore stable across leader changes and never reused while the box
-  exists, because the box id is not.
-- It needs no new store field, so there is no `deny_unknown_fields`
-  problem for this part.
-- **DHCP for the host side:** no. The host's own `virbr-abe` address is
-  static from libvirt's network definition, and a DHCP client on a bridge
-  the same box serves would only ask itself. DHCP stays where it already
-  is: VMs get their overlay address from the leader by DHCP, and their
-  storage address follows from it. If "and dhcp" meant the host should
-  really ask (for a box whose storage NIC is a physical port on a shared
-  storage switch), that is a different topology: a responder on that
-  switch answering the box MAC with the same 10.24.N.1. The responder's
-  MAC-to-IP model fits it (one more `(MAC, IP)` pair per box, keyed by the
-  box's storage NIC MAC). **Decision needed.**
-- Tests: the address is unique per box id, follows the id and not the
-  leader, and a /24 has room for box 0 only.
+**One share, both networks.** A share is one aligned block of
+`[network] box_share_prefix` (default 24), given as an offset. The same
+offset is used in the overlay (`cidr`, 10.23/16) and in the storage
+network (`storage_cidr`, 10.24/16); `validate` already makes them the
+same size. So a box with share +1280/24 has 10.23.5.0/24 for its VMs and
+10.24.5.1 for abe. The box's own address is the share's first, and its
+VM pool is the rest (`Block::pool`).
+
+**The VM cap.** `max_vms_per_box` (top level, default 250) is a hard cap.
+Placement, migrate-all, live migration and the dry run all refuse a box
+that already runs that many (`place_capped`). The refusal reads
+`vm cap per box (max_vms_per_box)`, and a pinned VM gets the same
+reason. The config refuses a cap that does not fit the share (a /24 holds
+253 addresses, a /25 125). That is what keeps a box's VMs inside its
+share.
+
+**Allocation rules** (`Shares`, in the store):
+
+- **Stacked:** a new share is the lowest free aligned block.
+- **Kept:** asking again returns the same block, with or without a
+  majority. Nothing renumbers a share while its box exists.
+- **Majority only:** a new share needs a majority, and so does a free.
+  This is the partition fence of #68 (`reconcile::quorum`: more than half
+  of the boxes this leader knows of heard within `host_stale_secs`;
+  `shares::majority` is the same rule). A standalone box counts as a
+  majority, as in #68.
+- **Free only on an explicit delete,** never because a box went missing.
+- **Quarantine before reuse:** a freed block is not handed out for 25 h
+  (longer than the default 24 h DHCP lease), and not until the caller's
+  `busy(block)` check says nothing uses it: no VM address in it in either
+  network, no route, no DNS record. Wiring has to supply that check from
+  the store (VMs), the mesh routes and the storage zone.
+- **Adopt at upgrade:** `adopt(host, Block::of_box_id(N))` records the /24
+  each existing box uses today (timesink 0, gram 1, backup 2,
+  simplyaviary 5). It needs no quorum because it changes nothing on the
+  wire, and it refuses overlaps. Live VMs are not renumbered. The next
+  new box gets the first gap (box 3's old /24).
+
+**Partitions.** Each side of a split elects its own leader, as today. On
+both sides every share stays as it is. A cut-off box keeps giving its VMs
+addresses from its own share, up to the cap, so VMs keep starting.
+Only the side with a majority can add a box or free one. The minority
+side refuses with `no new or freed address shares: this leader hears 2 of
+the 5 boxes it knows of, not a majority (partition fence, xdebbie#64)`,
+so the two sides can never hand out the same block.
+
+**Heal and mirroring.** `GET /v1/shares` serves the leader's shares.
+Followers *merge* them (`Shares::merge`) and never replace them:
+
+- A box only the leader knows is added.
+- A free the leader made (with a majority) is applied, and the block
+  goes into quarantine on the follower too.
+- Two records that disagree, either one box with two blocks or two boxes
+  overlapping, are refused. Both boxes stay on their current ranges, and
+  the mirror logs it at ERROR for a human to settle (the two-admins or
+  owner approval idea fits here).
+- A leader older than shares answers 404, and the follower keeps its own.
+
+**Where it is stored, and old followers.** The shares are not on `Host`,
+whose `deny_unknown_fields` would make an older follower fail on the
+record. They are a new top-level store key, `shares`, and an endpoint
+older daemons never call, so older followers just do not see them. The
+one gap: if an older box becomes leader, it does not keep shares. When a
+new leader takes over again, its own mirrored copy and adoption from box
+ids bring them back, but blocks in quarantine are forgotten. Upgrade
+every box before enabling share-based joins.
+
+**Invariants for the churn harness** (plain functions in shares.rs):
+
+- `inv_no_overlap(&Shares)`
+- `inv_views_agree(&a, &b)`: two sides never give a block to two boxes
+  or one box two blocks.
+- `inv_unchanged(&before, &after)`
+- `inv_changes_need_majority(&before, &after, had_majority)`
+- `inv_vm_addr_in_share(&Shares, overlay, host, ip)`
+- `majority(known, heard)` is the rule itself.
+
+**Tests:**
+
+- stacking and keeping;
+- the same block in both networks;
+- running out of space;
+- adoption of the four live boxes;
+- free needing a majority, and quarantine with `busy`;
+- a 3 | 2 split: new box refused on the minority side and allowed on the
+  majority side, no free without a majority, a VM address allocated
+  inside its own share while cut off, heal with nothing moved;
+- disagreeing records refused;
+- a free reaching followers, and a stale free not taking a share;
+- a seeded churn test over 10 seeds and 200 steps each. It covers
+  splits, staggered heals (one pair at a time), joins on either side,
+  leaders dying mid-allocation (the result is never written), deletes
+  during a split, and VMs starting while cut off. Every invariant is
+  checked after every step, with a final heal;
+- the scheduler's VM cap: a full box is refused, a pinned VM gets a
+  clear error, and the default is 250.
+
+**DHCP.** The box's own interface stays static, as today. VMs get their
+addresses from the leader's allocation by DHCP, now from the box's share.
 
 ## 6. ABE_LISTEN and when abe restarts (rules built; not wired)
 
@@ -166,7 +253,7 @@ second allocator:
   `https://<host>.<zone>:2` and to 10.24.N.1, so the cert needs DNS
   `<host>.<zone>` and IP 10.24.N.1.
 - Change `box_ips` (enroll.rs) to take `storage_cidr` and add
-  `host_addr(storage, box)`. The CSR (or the signer) adds the zone name.
+  `host_addr(storage, share)`. The CSR (or the signer) adds the zone name.
   Boxes pick both up at their next renewal; `xdctl` can force one. abe
   loads the cert at start, so time the renewal with the restart in
   section 6.
@@ -196,17 +283,30 @@ second allocator:
 
 ## 9. What is left
 
-1. The mesh routes for option (a), or the user's choice instead.
-2. Wiring the DNS: the zone in the store, the serve task started when the
-   gate opens and the address exists, the abe client's resolver, and the
-   firewall's port 53.
-3. The `storage_zone` and `storage_abe_restart` keys: config, the
-   template, the generated example and configuration.md.
-4. The env file, the drop-in and the restart guard.
-5. SANs in `box_ips`.
-6. The registrar's URL update.
-7. Host-side DHCP, only if the user wants the shared-switch topology
-   (section 5).
+1. **Reachability of other boxes' storage addresses** (section 8, a/b/c).
+   This is open with the user.
+2. **Wiring the shares:**
+   - At start the leader adopts every enrolled box from its box id.
+   - Enrolment approval allocates a share. That needs the majority check
+     from `reconcile::quorum`, so it has to be exposed to the enrol path.
+   - Join hands the share to bootstrap, so `pool_start`/`pool_end` and
+     the bridge addresses come from the share and not from the box id.
+     Until then, only /24 works end to end, because the box id and the
+     share coincide.
+   - `DELETE /v1/hosts/<name>` (or a new mesh delete) releases the share,
+     with the quorum.
+   - The `busy` check: VMs in the block, `proto 230` routes, DNS records.
+   - Xdctl and the page show the shares and the reason a request was
+     refused.
+3. **Wiring the DNS:** the zone in the store (built from the shares), the
+   serve task started once the gate opens and the address exists, the abe
+   client's resolver, and port 53 in the firewall.
+4. **The `storage_zone` and `storage_abe_restart` keys.**
+5. **The env file, the drop-in and the restart guard.**
+6. **SANs in `box_ips`:** the share's storage address and the name.
+7. **The registrar's URL update.**
+8. **Old leaders:** carry `shares` once every box is upgraded (section 5,
+   "Where it is stored").
 
 ## 10. Migration for the two live boxes (do not run from here)
 

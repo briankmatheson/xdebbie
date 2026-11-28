@@ -27,7 +27,7 @@ use futures::future::join_all;
 use tracing::{info, warn};
 use uuid::Uuid;
 use xdebbie_core::{
-    Address, Attachment, Disk, Host, PowerIntent, Storage, Vm, VmPhase, Volume, place,
+    Address, Attachment, Disk, Host, PowerIntent, Storage, Vm, VmPhase, Volume, place_capped,
 };
 
 use crate::{
@@ -565,7 +565,7 @@ impl<H: Hypervisor> Reconciler<H> {
                     if vm.phase != VmPhase::Pending {
                         return;
                     }
-                    match place(
+                    match place_capped(
                         &vm.spec,
                         &hosts,
                         &vms,
@@ -573,6 +573,7 @@ impl<H: Hypervisor> Reconciler<H> {
                         |h| self.healthy(h),
                         Some(id),
                         &inflight,
+                        self.cfg.max_vms_per_box,
                     ) {
                         Ok(r) => {
                             info!(vm = %vm.spec.name, host = %r[0].host, "placed");

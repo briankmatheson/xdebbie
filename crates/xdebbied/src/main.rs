@@ -23,6 +23,7 @@ mod preflight;
 mod reconcile;
 mod registrar;
 mod settings;
+mod shares;
 mod sources;
 mod storage;
 mod store;

@@ -311,6 +311,11 @@ fn cluster_block() -> Block {
         "60",
         "unheard this long: no new VMs",
     ));
+    lines.push(default(
+        "max_vms_per_box",
+        "250",
+        "hard cap; must fit box_share_prefix",
+    ));
     lines.extend(comments(
         "Three API calls save what they set beside state_file: settings.json\n\
          (PUT /v1/settings: enable_discovery, [network] mesh_routed),\n\
@@ -433,6 +438,11 @@ fn network_lines(v: NetValues) -> Vec<Line> {
         "storage_cidr",
         s("10.24.0.0/16"),
         "for [[hosts]] storage_bridge",
+    ));
+    lines.push(default(
+        "box_share_prefix",
+        "24",
+        "each box's slice of cidr and storage_cidr",
     ));
     lines.extend(comments(
         "true answers DHCP only while this box leads; leave false while each\n\
@@ -849,6 +859,7 @@ const KEEP_SCALARS: &[&str] = &[
     "policy",
     "reconcile_interval_secs",
     "host_stale_secs",
+    "max_vms_per_box",
     "api_overrides_configfile",
     "volume_group",
     "thin_pool",
