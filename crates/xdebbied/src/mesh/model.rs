@@ -8,6 +8,8 @@ use std::{collections::BTreeSet, net::Ipv4Addr};
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
 
+pub use super::fence::FenceMode;
+
 /// Geneve VNI used when none is configured.
 pub const DEFAULT_VNI: u32 = 23;
 /// IANA Geneve UDP port.
@@ -262,6 +264,11 @@ pub struct MeshSpec {
     pub fdb: FdbMode,
     #[serde(default = "d_true")]
     pub firewall: bool,
+    /// The MAC fence (fence.rs): `off`, `log` (default) or `drop`. Left out
+    /// of the JSON at the default, so a `mesh.json` stays readable by a
+    /// daemon from before the fence.
+    #[serde(default, skip_serializing_if = "is_default_fence")]
+    pub fence: FenceMode,
     #[serde(default)]
     pub probe: ProbeSpec,
     /// Manage the WireGuard underlay too (0.5.0).
@@ -277,6 +284,10 @@ pub struct MeshSpec {
     /// routes for the mesh networks"). `[]` turns this off.
     #[serde(default = "d_blackholes")]
     pub blackholes: Vec<String>,
+}
+
+fn is_default_fence(f: &FenceMode) -> bool {
+    *f == FenceMode::default()
 }
 
 fn d_blackholes() -> Vec<String> {
@@ -320,6 +331,7 @@ impl Default for MeshSpec {
             mtu: MtuSpec::Auto,
             fdb: FdbMode::Derived,
             firewall: true,
+            fence: FenceMode::Log,
             probe: ProbeSpec::default(),
             wireguard: None,
             peers: vec![],
@@ -639,6 +651,9 @@ pub struct MeshConfig {
     pub fdb: FdbMode,
     #[serde(default = "d_true")]
     pub firewall: bool,
+    /// The MAC fence: `"off"`, `"log"` (default) or `"drop"`.
+    #[serde(default)]
+    pub fence: FenceMode,
     #[serde(default = "d_probe_interval")]
     pub probe_interval_ms: u64,
     #[serde(default = "d_probe_timeout")]
@@ -674,6 +689,7 @@ impl Default for MeshConfig {
             mtu: MtuSpec::Auto,
             fdb: FdbMode::Derived,
             firewall: true,
+            fence: FenceMode::Log,
             probe_interval_ms: d_probe_interval(),
             probe_timeout_ms: d_probe_timeout(),
             probe_down_after: d_three(),
@@ -706,6 +722,7 @@ impl MeshConfig {
             mtu: self.mtu.clone(),
             fdb: self.fdb.clone(),
             firewall: self.firewall,
+            fence: self.fence,
             probe: ProbeSpec {
                 interval_ms: self.probe_interval_ms,
                 timeout_ms: self.probe_timeout_ms,

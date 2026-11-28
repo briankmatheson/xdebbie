@@ -18,15 +18,49 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   template names exists). Keys that equal the daemon's default
   (`multicast_addr`, `reconcile_interval_secs`, `host_stale_secs`, `virsh`,
   `seed_command`) are now commented out, so a later default applies.
-- Discovery and `[[hosts]]` carry warnings: with discovery on there is no
-  fence yet and two boxes have no majority, so both can start the same
-  VMs; `mem_overcommit` above 1.0 lets the OOM killer kill whole VMs
-  (xdebbie issue #64).
+- Discovery and `[[hosts]]` carry warnings: `mem_overcommit` above 1.0
+  lets the OOM killer kill whole VMs (xdebbie issue #64). The discovery
+  comment now describes the partition fence instead of warning there is
+  none.
+- Every box writes its own host records into its own store in the
+  portable form (`qemu+tls://BRIDGE/system`, its own API URL as `agent`),
+  the leader included; before, only followers sent that form, and the
+  leader's own record stayed `qemu:///system`.
+- An agentless host record with a `qemu+tls://` or `qemu+tcp://` URI of
+  another machine is driven over that URI as written; the leader no longer
+  turns it into `qemu:///system`.
+- `Host` has a new field, `unusable`. Upgrade every box: a daemon from
+  before it refuses host records that carry it.
 - Bootstrap writes `reserved_memory_mib` from the box's memory: the larger
   of 2048 MiB and 15%, rounded up to 256 MiB (2560 on 16 GiB, 9984 on
   64 GiB), instead of 4096 everywhere. The daemon's default stays 4096.
 
 ### Fixed
+- Split brain (xdebbie issue #64): a two-box cluster ran duplicates of one
+  box's seven VMs on the other. The first leader's own host record said
+  `qemu:///system` with no agent; the other box mirrored it, and when it
+  won an election it read that as its own libvirt and started every VM
+  of that host beside the real ones. Now:
+  - the leader refuses any record with no agent and a local URI under a
+    name that is not one of its own `[[hosts]]`, any record that names it
+    as agent under a name it does not have, and any record marked
+    `unusable`, with an error that names the cause; a box's agent refuses
+    (409) a host that is not its own;
+  - the mirror never stores another box's record with a local URI and no
+    agent: it rewrites it from that box's advertised API URL, or marks it
+    `unusable`; a start does the same to the store it finds, and rewrites
+    this box's own records into the portable form;
+  - the partition fence: a leader drives another box's host only once its
+    own inventory reached it (a mirrored `last_seen` no longer counts), and
+    places a Pending VM only while it has heard a majority of the boxes it
+    knows of. Two boxes cut in two both lead, each keeps its own VMs, and
+    neither places anything until the link is back;
+  - the second-chance autostart at start skips domains the store places
+    on another host.
+  Tests: the #64 regression test now runs, and simulated two-box
+  partitions (real election, reconcilers, dispatchers and agents over a
+  cut link) check that no VM is started by a box that cannot reach its
+  host and none is placed twice.
 - `bootstrap --force` puts each kept setting back in its own section,
   under that section's comments: no more kept keys above the file's
   header, no bare "Kept from the previous configuration" banner, and a
@@ -37,6 +71,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and `[clients]`; any other old value that differed is logged.
 
 ### Added
+- The MAC fence, `[mesh] fence` (`"log"` by default, `"drop"`, `"off"`):
+  `table bridge xdebbie_fence` on the overlay bridge. Frames from a tunnel
+  that carry the MAC of a VM this box runs, or another box's bridge MAC,
+  are dropped, so a copy of a VM cannot reach the box the VM belongs to;
+  frames from local VMs with a MAC that is not one of this box's VMs are
+  logged (`journalctl -k -g xdebbie-fence`), and dropped with `"drop"`.
+  Starting and migrating VMs pass: the leader tells the box that starts
+  a VM, and both ends of a live migration (the destination through `POST
+  /v1/agent/expect`, before the migration), until their stores agree.
+  Golden tables in `tests/fixtures/nft-fence-*.golden`;
+  `tests/mesh/fence-frames.sh` sends real frames through the golden table
+  in a throwaway network namespace.
+- TODOs where xdebbied asks abe for a volume (`refresh_endpoints`,
+  `prepare_disks`, `attach_volume`): claim it exclusively once abe has
+  claims (abe#22).
 - docs/reference/xdebbied.example.toml: a whole file from a real box (a
   joiner with abe, discovery on and its own failure domain), names and
   addresses replaced. A test makes it from the template.

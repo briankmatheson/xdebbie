@@ -275,12 +275,12 @@ fn cluster_block() -> Block {
          about the requests sent to it. On: boxes on one LAN elect a leader,\n\
          which schedules and reconciles; the others forward to it.\n\
          \n\
-         WARNING: there is no fence yet. A box that stops hearing the\n\
-         leader (a lost link, or a box so short of memory it misses\n\
-         heartbeats) leads alone within about 15 seconds, and two leaders\n\
-         can start the same VMs. Two boxes have no majority to prevent it\n\
-         (xdebbie issue #64). Turn it on only where the boxes share a\n\
-         reliable LAN and have memory to spare.\n\
+         A box that stops hearing the leader (a lost link, or a box so\n\
+         short of memory it misses heartbeats) leads alone within about\n\
+         15 seconds. Since xdebbie issue #64 it then drives only hosts it\n\
+         reaches itself and places no new VM without a majority: a\n\
+         two-box cluster cut in two places nothing until it heals\n\
+         (docs/compute/leader.md, \"Partitions\").\n\
          \n\
          PUT /v1/settings switches it at runtime and saves settings.json,\n\
          which beats this line while api_overrides_configfile = true.",
@@ -575,6 +575,7 @@ fn mesh_block(box_id: u8, bridge: &str) -> Block {
             "static 52:54:00:23:<box>:xx, or \"learn\"",
         ),
         live("firewall", "true", "drop Geneve arriving off the underlay"),
+        live("fence", s("log"), "MAC fence for VM copies: off, log, drop"),
     ];
     lines.extend(comments(
         "Peer probes: every interval, down or up after that many in a row.",
@@ -790,7 +791,7 @@ fn hosts_block(
             "--- [[hosts]]: the hypervisor this daemon registers ---------------\n\
              One entry: this box. Every box registers its own with the leader;\n\
              never list another box here. The daemon fills in agent, capacity,\n\
-             abe_capacity and last_seen itself.",
+             abe_capacity, last_seen and unusable itself.",
         ),
         lines,
         ..Block::default()
@@ -1881,6 +1882,7 @@ cpu_overcommit = 4.0
             "hosts.capacity",
             "hosts.last_seen",
             "hosts.abe_capacity",
+            "hosts.unusable",
         ];
         let t = template(&no_resources(), Some("10.23.0.0/16"), 2, None);
         let keys = keys_of(&t);

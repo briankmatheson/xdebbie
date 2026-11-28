@@ -285,12 +285,31 @@ impl Virsh {
     /// before LVM thin volumes are active (e.g. after a host reboot). Those
     /// domains fail to start and stay off. We get a second chance here, after
     /// `LvmManager::ensure_activated` has run.
-    pub async fn start_autostart_domains(&self, host: &Host) -> Result<usize> {
+    ///
+    /// `elsewhere` maps the domain UUIDs of VMs the store places on another
+    /// host to that host: those are skipped with a warning, since starting
+    /// one runs a second copy of a VM that runs there (xdebbie#64).
+    /// Domains the store does not know are started as before.
+    pub async fn start_autostart_domains(
+        &self,
+        host: &Host,
+        elsewhere: &std::collections::HashMap<String, String>,
+    ) -> Result<usize> {
         let out = self
-            .run(&host.uri, &["list", "--name", "--autostart", "--inactive"])
+            .run(&host.uri, &["list", "--uuid", "--autostart", "--inactive"])
             .await?;
         let mut started = 0;
         for name in out.lines().map(str::trim).filter(|l| !l.is_empty()) {
+            if let Some(on) = elsewhere.get(&name.to_ascii_lowercase()) {
+                tracing::warn!(
+                    "autostart domain {} on {} is a VM the cluster places on {}; not starting it (xdebbie#64). If it is a stale copy, remove its definition here (virsh undefine {}; its disks stay)",
+                    name,
+                    host.name,
+                    on,
+                    name
+                );
+                continue;
+            }
             match self.run(&host.uri, &["start", name]).await {
                 Ok(_) => {
                     tracing::info!("started autostart domain {} on {}", name, host.name);
@@ -1273,6 +1292,11 @@ impl Hypervisor for Virsh {
     }
 
     async fn refresh_endpoints(&self, host: &Host, disks: &mut Vec<Disk>) -> Result<bool> {
+        // TODO(xdebbie#64, abe#22): claim the volume for this host before
+        // connecting. abe is getting exclusive claims with an epoch, and
+        // will cut an old holder's connections when a new one is admitted,
+        // so a second copy of a VM can never write to the same disk. The
+        // claim API lands in abe first; asking for it here is a follow-up.
         let mut changed = false;
         for d in disks.iter_mut() {
             if self.nvme.connected(d.nqn()) {
@@ -1312,6 +1336,11 @@ impl Hypervisor for Virsh {
                 host.name
             )
         })?;
+        // TODO(xdebbie#64, abe#22): claim the volume for this host before
+        // connecting. abe is getting exclusive claims with an epoch, and
+        // will cut an old holder's connections when a new one is admitted,
+        // so a second copy of a VM can never write to the same disk. The
+        // claim API lands in abe first; asking for it here is a follow-up.
         let named = self.abe.has(server, "name").await?;
         let thin = self.abe.has(server, "base").await? && self.abe.has(server, "clone").await?;
         let mk = |role: DiskRole, e: abe::Export, bytes: u64, origin: Option<String>| Disk {
@@ -1462,6 +1491,11 @@ impl Hypervisor for Virsh {
                 host.name
             );
         }
+        // TODO(xdebbie#64, abe#22): claim the volume for this host before
+        // connecting. abe is getting exclusive claims with an epoch, and
+        // will cut an old holder's connections when a new one is admitted,
+        // so a second copy of a VM can never write to the same disk. The
+        // claim API lands in abe first; asking for it here is a follow-up.
         let d = vol.disk();
         self.nvme.connect(&d).await?;
         let dev = self

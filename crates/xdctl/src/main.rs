@@ -1978,6 +1978,7 @@ fn main() -> Result<()> {
                 let h = Host {
                     abe,
                     agent: None,
+                    unusable: None,
                     name: name.clone(),
                     uri,
                     failure_domain,

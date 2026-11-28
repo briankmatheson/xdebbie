@@ -130,6 +130,10 @@ impl ApiErr {
     pub fn internal(msg: impl Into<String>) -> Self {
         ApiErr(StatusCode::INTERNAL_SERVER_ERROR, msg.into())
     }
+    /// 409: the request is well formed but this box will not do it.
+    pub fn refused(msg: impl Into<String>) -> Self {
+        ApiErr(StatusCode::CONFLICT, msg.into())
+    }
 }
 impl From<anyhow::Error> for ApiErr {
     fn from(e: anyhow::Error) -> Self {

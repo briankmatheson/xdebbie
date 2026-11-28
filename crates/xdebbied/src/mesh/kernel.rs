@@ -14,6 +14,7 @@ use anyhow::bail;
 use anyhow::{Context, Result, anyhow};
 use serde_json::Value;
 
+use super::fence::FENCE_TABLE;
 #[cfg(test)]
 use super::model::net_contains;
 use super::model::{NFT_TABLE, OWNER_ALIAS, parse_net, parse_tunnel_name};
@@ -352,6 +353,10 @@ pub trait NetOps: Send + Sync {
     fn nft_replace_table(&self, rendered: &str) -> Result<()>;
     fn nft_delete_table(&self) -> Result<()>;
     fn nft_table_exists(&self) -> bool;
+    /// Replace `table bridge xdebbie_fence` (fence.rs) atomically.
+    fn nft_replace_fence(&self, rendered: &str) -> Result<()>;
+    fn nft_delete_fence(&self) -> Result<()>;
+    fn nft_fence_exists(&self) -> bool;
     /// Routes carrying `proto 230` (routes.rs), parsed.
     fn routes_ours(&self) -> Result<Vec<super::routes::HostRoute>>;
     fn route_replace(&self, r: &super::routes::HostRoute) -> Result<()>;
@@ -977,6 +982,24 @@ impl NetOps for IpCliNetOps {
     fn nft_table_exists(&self) -> bool {
         run(&self.nft, &["list", "table", "inet", NFT_TABLE], None).is_ok()
     }
+    fn nft_replace_fence(&self, rendered: &str) -> Result<()> {
+        // One transaction: make sure it exists, delete it (sets included:
+        // a flush would keep stale set elements), declare it anew.
+        let script = format!(
+            "table bridge {FENCE_TABLE} {{}}\ndelete table bridge {FENCE_TABLE}\n{rendered}"
+        );
+        run(&self.nft, &["-f", "-"], Some(&script)).map(|_| ())
+    }
+    fn nft_delete_fence(&self) -> Result<()> {
+        match run(&self.nft, &["delete", "table", "bridge", FENCE_TABLE], None) {
+            Ok(_) => Ok(()),
+            Err(e) if e.to_string().contains("No such file or directory") => Ok(()),
+            Err(e) => Err(e),
+        }
+    }
+    fn nft_fence_exists(&self) -> bool {
+        run(&self.nft, &["list", "table", "bridge", FENCE_TABLE], None).is_ok()
+    }
     fn routes_ours(&self) -> Result<Vec<super::routes::HostRoute>> {
         super::routes::parse(&self.ip(&[
             "-j",
@@ -1039,6 +1062,8 @@ pub struct FakeState {
     pub geneve_module: bool,
     pub wireguard_module: bool,
     pub nft_table: Option<String>,
+    /// `table bridge xdebbie_fence` as last applied.
+    pub fence_table: Option<String>,
     pub host_routes: Vec<super::routes::HostRoute>,
     pub applied: Vec<Action>,
     pub next_ifindex: u32,
@@ -1524,6 +1549,17 @@ impl NetOps for FakeNetOps {
     }
     fn nft_table_exists(&self) -> bool {
         self.state.lock().unwrap().nft_table.is_some()
+    }
+    fn nft_replace_fence(&self, rendered: &str) -> Result<()> {
+        self.state.lock().unwrap().fence_table = Some(rendered.to_owned());
+        Ok(())
+    }
+    fn nft_delete_fence(&self) -> Result<()> {
+        self.state.lock().unwrap().fence_table = None;
+        Ok(())
+    }
+    fn nft_fence_exists(&self) -> bool {
+        self.state.lock().unwrap().fence_table.is_some()
     }
     fn routes_ours(&self) -> Result<Vec<super::routes::HostRoute>> {
         Ok(self.state.lock().unwrap().host_routes.clone())

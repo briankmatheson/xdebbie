@@ -15,12 +15,20 @@
 //! address>/system`, and `agent` set to this daemon's API URL so the leader
 //! hands host-local work to it (`agent.rs`) instead of driving libvirt over
 //! TLS and the thin pool from the wrong box.
+//!
+//! The leader writes the same view of its own entries into its own store
+//! at start ([`seed_own_records`]), so a record a follower mirrors never
+//! means "this machine's libvirt" (xdebbie#64: the first leader never ran
+//! this task, its record stayed `qemu:///system` with no agent, and the
+//! box that mirrored it drove that box's VMs on its own libvirt).
 
 use std::{sync::Arc, time::Duration};
 
 use anyhow::{Context, Result, bail};
 use tracing::{info, warn};
 use xdebbie_core::{Host, LeaderRef};
+
+use crate::store::State;
 
 use crate::{config::Config, leader::Leadership, libvirt::uri_is_local, token::Tokens};
 
@@ -52,17 +60,72 @@ pub fn remote_view(h: &Host, api_url: &str, libvirt_addr: &str) -> Host {
     h
 }
 
+/// Every `[[hosts]]` entry of this box as other boxes must see it.
+pub fn own_records(cfg: &Config, api_url: &str) -> Vec<Host> {
+    // libvirtd listens on the overlay bridge address (bootstrap step 7);
+    // the hostname is the fallback the join step uses too.
+    let addr = crate::bootstrap::tls_certs::libvirtd_listen_addr()
+        .unwrap_or_else(crate::leader::local_hostname);
+    cfg.hosts
+        .iter()
+        .map(|h| remote_view(h, api_url, &addr))
+        .collect()
+}
+
+/// What [`seed_own_records`] changed, for the start log.
+#[derive(Debug, Default, PartialEq)]
+pub struct Seeded {
+    /// Own records that were stored in another form (a local URI, no
+    /// agent: written by an older release, or the address moved), now
+    /// portable.
+    pub rewritten: Vec<String>,
+    /// Other boxes' records that say "this machine's libvirt" with no
+    /// agent, now marked unusable until that box registers.
+    pub marked: Vec<String>,
+}
+
+/// Why a mirrored or stored record of another box is unusable.
+pub const UNUSABLE_LOCAL: &str =
+    "another box's record with a local libvirt URI and no agent (xdebbie#64)";
+
+/// At start: put this box's own records into its store as the portable
+/// view (`own`, from [`own_records`]), keeping what the inventory loop
+/// learnt (capacity, last seen, cordon). Every box does this, the leader
+/// included, so no box's store holds a record of it that means "this
+/// machine" to whoever reads it. Then mark every other agentless record
+/// with a local URI unusable (such a record names another box's libvirt
+/// in the words of this one; the dispatcher refuses it either way).
+pub fn seed_own_records(s: &mut State, own: Vec<Host>) -> Seeded {
+    let mut out = Seeded::default();
+    let names: Vec<String> = own.iter().map(|h| h.name.clone()).collect();
+    for mut h in own {
+        if let Some(old) = s.hosts.get(&h.name) {
+            if old.uri != h.uri || old.agent != h.agent {
+                out.rewritten.push(h.name.clone());
+            }
+            h.capacity = old.capacity;
+            h.abe_capacity = old.abe_capacity.clone();
+            h.last_seen = old.last_seen;
+            h.cordoned |= old.cordoned;
+        }
+        s.hosts.insert(h.name.clone(), h);
+    }
+    for h in s.hosts.values_mut() {
+        if !names.contains(&h.name)
+            && h.agent.is_none()
+            && h.unusable.is_none()
+            && uri_is_local(&h.uri)
+        {
+            h.unusable = Some(UNUSABLE_LOCAL.into());
+            out.marked.push(h.name.clone());
+        }
+    }
+    out
+}
+
 impl Registrar {
     fn hosts(&self) -> Vec<Host> {
-        // libvirtd listens on the overlay bridge address (bootstrap step 7);
-        // the hostname is the fallback the join step uses too.
-        let addr = crate::bootstrap::tls_certs::libvirtd_listen_addr()
-            .unwrap_or_else(crate::leader::local_hostname);
-        self.cfg
-            .hosts
-            .iter()
-            .map(|h| remote_view(h, &self.api_url, &addr))
-            .collect()
+        own_records(&self.cfg, &self.api_url)
     }
 
     pub async fn run(self) {
@@ -152,6 +215,50 @@ mod tests {
         assert_eq!(h.agent.as_deref(), Some("https://box0:23443"));
         assert_eq!(h.abe.as_deref(), Some("https://10.22.0.1:443"));
         assert!(h.capacity.is_none() && h.last_seen.is_none());
+    }
+
+    /// xdebbie#64's store, as box 5 had it: its own record and the
+    /// old leader's, both `qemu:///system` with no agent. At start its own
+    /// becomes portable (keeping what inventory learnt) and the other box's
+    /// is marked unusable; a hand-added remote host is left alone.
+    #[test]
+    fn start_rewrites_own_local_records_and_marks_other_boxes_local_ones() {
+        let mut st = State::default();
+        let mut mine = host("qemu:///system");
+        mine.name = "box5".into();
+        mine.cordoned = true;
+        mine.capacity = Some(xdebbie_core::Capacity {
+            cpus: 4,
+            memory_mib: 15000,
+            disk_free_gib: 9,
+        });
+        let mut other = host("qemu:///system");
+        other.name = "box0".into();
+        let mut srv = host("qemu+ssh://xdebbie@203.0.113.9/system");
+        srv.name = "srv9".into();
+        for h in [mine.clone(), other, srv.clone()] {
+            st.hosts.insert(h.name.clone(), h);
+        }
+        let mut cfg_entry = mine.clone();
+        cfg_entry.cordoned = false;
+        cfg_entry.capacity = None;
+        let own = vec![remote_view(&cfg_entry, "https://box5:23443", "10.23.5.1")];
+        let seeded = seed_own_records(&mut st, own.clone());
+        assert_eq!(
+            seeded,
+            Seeded {
+                rewritten: vec!["box5".into()],
+                marked: vec!["box0".into()]
+            }
+        );
+        let b5 = &st.hosts["box5"];
+        assert_eq!(b5.uri, "qemu+tls://10.23.5.1/system");
+        assert_eq!(b5.agent.as_deref(), Some("https://box5:23443"));
+        assert!(b5.cordoned && b5.capacity.is_some() && b5.unusable.is_none());
+        assert_eq!(st.hosts["box0"].unusable.as_deref(), Some(UNUSABLE_LOCAL));
+        assert_eq!(st.hosts["srv9"], srv);
+        // the next start changes nothing
+        assert_eq!(seed_own_records(&mut st, own), Seeded::default());
     }
 
     #[test]

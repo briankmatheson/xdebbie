@@ -141,7 +141,7 @@ Host body:
 | POST | `/v1/vms/{uuid}/reboot` | Running VMs only |
 | POST | `/v1/vms/{uuid}/migrate` | `{"host": "box2"}`, or `{}` for the scheduler's choice |
 | POST | `/v1/schedule` | Dry run. Body is a VmSpec; returns ranked hosts or 422 with reasons |
-| POST | `/v1/agent/{op}` | Internal. This box, never forwarded: the leader's hypervisor calls for hosts this daemon owns (`inventory`, `abe-utilization`, `refresh-endpoints`, `state`, `prepare-disks`, `provision`, `start`, `shutdown`, `reboot`, `destroy`, `addresses`, `tap-owners`, `migrate`, `attach-volume`, `detach-volume`). Body `{host, vm, ...}`, reply the call's result; cluster token or peer certificate |
+| POST | `/v1/agent/{op}` | Internal. This box, never forwarded: the leader's hypervisor calls for hosts this daemon owns (`inventory`, `abe-utilization`, `refresh-endpoints`, `state`, `prepare-disks`, `provision`, `start`, `shutdown`, `reboot`, `destroy`, `addresses`, `tap-owners`, `migrate`, `expect`, `attach-volume`, `detach-volume`). A request for a host that is not one of this box's own `[[hosts]]` is refused with 409. `expect` (`{host, vm, why: "arriving"}`) tells this box's [MAC fence](../network/mesh.md#the-mac-fence) a VM is about to arrive. Body `{host, vm, ...}`, reply the call's result; cluster token or peer certificate |
 
 VmSpec:
 

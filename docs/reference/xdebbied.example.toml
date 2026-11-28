@@ -56,12 +56,12 @@ ca_url = "https://box0.example.org:23443"
 # about the requests sent to it. On: boxes on one LAN elect a leader,
 # which schedules and reconciles; the others forward to it.
 #
-# WARNING: there is no fence yet. A box that stops hearing the
-# leader (a lost link, or a box so short of memory it misses
-# heartbeats) leads alone within about 15 seconds, and two leaders
-# can start the same VMs. Two boxes have no majority to prevent it
-# (xdebbie issue #64). Turn it on only where the boxes share a
-# reliable LAN and have memory to spare.
+# A box that stops hearing the leader (a lost link, or a box so
+# short of memory it misses heartbeats) leads alone within about
+# 15 seconds. Since xdebbie issue #64 it then drives only hosts it
+# reaches itself and places no new VM without a majority: a
+# two-box cluster cut in two places nothing until it heals
+# (docs/compute/leader.md, "Partitions").
 #
 # PUT /v1/settings switches it at runtime and saves settings.json,
 # which beats this line while api_overrides_configfile = true.
@@ -164,6 +164,7 @@ allow_plain_underlay = false        # true: you bring it, not WireGuard
 mtu = "auto"                        # or a number >= 1280 (underlay - 50)
 fdb = "derived"                     # static 52:54:00:23:<box>:xx, or "learn"
 firewall = true                     # drop Geneve arriving off the underlay
+# fence = "log"                     # MAC fence for VM copies: off, log, drop
 # Peer probes: every interval, down or up after that many in a row.
 # probe_interval_ms = 1000
 # probe_timeout_ms = 800
@@ -218,7 +219,7 @@ keepalive = 25                      # seconds; 0 = off
 # --- [[hosts]]: the hypervisor this daemon registers ---------------
 # One entry: this box. Every box registers its own with the leader;
 # never list another box here. The daemon fills in agent, capacity,
-# abe_capacity and last_seen itself.
+# abe_capacity, last_seen and unusable itself.
 [[hosts]]
 name = "box5.example.org"
 uri = "qemu:///system"

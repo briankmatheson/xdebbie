@@ -135,6 +135,9 @@ conditions, and the agent operations.
 - **enrol**, **enrolment** (`xdctl enroll`): a box (or xdj client) asking
   the CA for a certificate; pending, approved or denied.
   [Enrolment](compute/boxes.md#join-a-cluster-enrolment-and-approval)
+- **expect** (fence): the leader telling a box's MAC fence that a VM is about
+  to start or arrive there, or to leave, before its store says so (`POST
+  /v1/agent/expect`). [VMs that move](network/mesh.md#vms-that-move)
 
 ## F
 
@@ -143,7 +146,8 @@ conditions, and the agent operations.
 - **FDB**: the bridge's forwarding database; `fdb_add` and `fdb_del` are
   mesh actions. [FDB modes](network/mesh.md#fdb-modes-derived-and-learn)
 - **fence** (port fence): abe opens an export only to the box that asked.
-  [TLS and the port fence](storage/abe.md#tls-and-the-port-fence)
+  [TLS and the port fence](storage/abe.md#tls-and-the-port-fence). See
+  also **MAC fence** and **partition fence**.
 - **filter**: a scheduler test a host must pass. [Filters](compute/scheduling.md#filters)
 - **fingerprint**: `sha256:` of the CA, checked when joining; tokens are
   shown by a 12-digit fingerprint. [Security](compute/security.md)
@@ -203,6 +207,13 @@ conditions, and the agent operations.
 
 ## M
 
+- **MAC fence** (`[mesh] fence`, `table bridge xdebbie_fence`): drops
+  frames from tunnels that carry the MAC of a VM running on this box, and
+  logs (or drops) local VMs' frames from MACs that are not this box's VMs.
+  [The MAC fence](network/mesh.md#the-mac-fence)
+- **majority** (placing): more than half the boxes a leader's store knows
+  of, heard by that leader itself; needed to place a VM.
+  [Partitions](compute/leader.md#partitions)
 - **mesh**: the Geneve overlay over the WireGuard underlay, per box.
   [The mesh](network/mesh.md)
 - **mesh-only** (`serve --mesh-only`): run only the API and the mesh.
@@ -211,8 +222,9 @@ conditions, and the agent operations.
   box's VMs. [mesh_routed](network/clients.md#letting-clients-reach-vms-mesh_routed)
 - **migrate** (`xdctl vm migrate`): live-move a running VM to another host.
   [Migration](compute/migration.md)
-- **mirror**: a follower copying the leader's records every 5 seconds.
-  [Followers keep up](compute/leader.md#followers-keep-up)
+- **mirror**: a follower copying the leader's records every 5 seconds;
+  another box's record with a local URI and no agent is rewritten or
+  marked unusable. [Followers keep up](compute/leader.md#followers-keep-up)
 - **MTU**: the overlay's packet size, underlay minus 50 by default.
   [MTU](network/mesh.md#mtu)
 
@@ -227,10 +239,18 @@ conditions, and the agent operations.
 
 - **pack**, **spread** (`policy`): fill the fullest, or the emptiest, host
   first. [Scores](compute/scheduling.md#scores)
+- **partition**: boxes that cannot hear each other; each side may lead.
+  [Partitions](compute/leader.md#partitions)
+- **partition fence**: what a leader may do without the other boxes: drive
+  only hosts it reached itself, place nothing without a majority.
+  [Partitions](compute/leader.md#partitions)
 - **peer**: another box in a box's mesh; `Pending`, `Up`, `Down` or
   `Error`. [The mesh](network/mesh.md)
 - **pending** (abe): bytes promised to disks not yet made.
   [Capacity](storage/abe.md#capacity)
+- **portable record**: a box's own host record as other boxes must see it:
+  `qemu+tls://BRIDGE/system` and its own API URL as `agent`; every box
+  writes it, the leader included. [Followers keep up](compute/leader.md#followers-keep-up)
 - **phase**: where a VM is in its life: `Pending`, `Provisioning`,
   `Running`, `Stopped`, `Migrating`, `Deleting`, `Failed`. [Phases](compute/vms.md#phases)
 - **pin** (`--host`, `--ip`): fix a VM's host or address.
@@ -264,8 +284,11 @@ conditions, and the agent operations.
 - **reconcile**: compare what should be with what is, and take one step
   towards it; the leader does it for VMs, every box for its mesh
   (`xdctl mesh reconcile`). [The reconcile loop](compute/scheduling.md#the-reconcile-loop)
+- **refuse** (a record): the leader declining every op for a host record
+  that is not its own to drive, with an error naming why (xdebbie#64).
+  [Which box may drive a host](compute/leader.md#which-box-may-drive-a-host)
 - **register**, **registrar**: a box putting its own host record on the
-  leader. [Followers keep up](compute/leader.md#followers-keep-up)
+  leader, and its portable record in its own store. [Followers keep up](compute/leader.md#followers-keep-up)
 - **renew**: an xdj client getting its next hourly certificate.
   [Security](compute/security.md#one-ca-per-cluster)
 - **reserve** (`reserved`, `reserve_from_dns`): keep addresses from VMs.
@@ -313,6 +336,12 @@ conditions, and the agent operations.
 
 - **underlay**: the WireGuard network between boxes, `10.22.0.0/16`, link
   `wg-flock`. [The underlay](network/mesh.md#the-underlay-wireguard)
+- **unreachable** (host): not reached by this leader's own inventory
+  within `host_stale_secs`; its VMs are left alone.
+  [Partitions](compute/leader.md#partitions)
+- **unusable** (host record): marked by the mirror or a start, with the
+  reason; nothing drives it until that box registers.
+  [Which box may drive a host](compute/leader.md#which-box-may-drive-a-host)
 - **upgrade**: install a new package, box by box, leader last.
   [Upgrade](compute/boxes.md#upgrade)
 - **upstream DNS** (`upstream_dns`): where VMs' DNS queries are sent.

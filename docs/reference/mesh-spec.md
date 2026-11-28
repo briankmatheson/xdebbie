@@ -67,6 +67,7 @@ the table is flat: `[mesh] bridge` and `vni` are `networks[0]`, and
 | `mtu` | `"auto"` | `"auto"`, or at least 1280 and at most the underlay MTU minus 50 |
 | `fdb` | `"derived"` | `"derived"` or `"learn"` |
 | `firewall` | `true` | |
+| `fence` | `"log"` | `"off"`, `"log"` or `"drop"` ([The MAC fence](../network/mesh.md#the-mac-fence)); left out of the JSON at the default |
 | `probe.interval_ms` | `1000` | above 0 |
 | `probe.timeout_ms` | `800` | above 0, not above `interval_ms` |
 | `probe.down_after`, `probe.up_after` | `3` | at least 1 |

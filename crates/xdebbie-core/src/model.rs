@@ -60,6 +60,13 @@ pub struct Host {
     /// for a host added by hand: then `uri` is all there is.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub agent: Option<String>,
+    /// Why no box may drive this record, when one must not (xdebbie#64):
+    /// a follower's mirror sets it on another box's record that still
+    /// says "this machine's libvirt" (`qemu:///system`) and that it cannot
+    /// rewrite from that box's advertised agent. The leader's dispatcher
+    /// refuses every op for it. Cleared when that box registers itself.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unusable: Option<String>,
     /// What this host's ABE reported last (`GET /utilization`); filled by
     /// the inventory loop, never set from config.
     #[serde(

@@ -6,6 +6,15 @@
 //! The reconciler never holds the store lock across hypervisor I/O. It
 //! computes a `Patch` from a snapshot and merges it, so API writes made in
 //! the meantime (notably delete requests) are never lost.
+//!
+//! The partition fence (xdebbie#64, docs/compute/leader.md "Partitions"): a box that
+//! leads in a cluster takes nothing it inherited on trust. A host that is
+//! not one of its own `[[hosts]]` counts as reachable only once this
+//! leader's own inventory call reached it, within `host_stale_secs`; until
+//! then its VMs are only marked `host X unreachable`. And it places no
+//! Pending VM unless it has heard more than half the cluster's boxes that
+//! way: in a two-box cluster cut in two, both halves lead, and neither
+//! places anything, so no VM is placed twice.
 
 use std::{
     collections::BTreeMap,
@@ -73,6 +82,54 @@ pub struct Reconciler<H> {
     pub leadership: crate::leader::Leadership,
     /// Shared with the API: volume creates in flight, per host.
     pub abe_ledger: AbeLedger,
+    /// What this leader has heard itself (see the module notes).
+    pub fence: Fence,
+}
+
+/// The hosts this leader's own inventory reached, and when (on tokio's
+/// clock, so the simulated cluster's paused time drives it). Cleared
+/// whenever this box is not the leader, so every term starts empty.
+#[derive(Default)]
+pub struct Fence {
+    heard: Mutex<BTreeMap<String, tokio::time::Instant>>,
+}
+
+impl Fence {
+    fn clear(&self) {
+        self.heard.lock().unwrap_or_else(|e| e.into_inner()).clear();
+    }
+    fn hear(&self, host: &str) {
+        self.heard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(host.to_string(), tokio::time::Instant::now());
+    }
+    fn heard_within(&self, host: &str, secs: i64) -> bool {
+        let max = Duration::from_secs(secs.max(0) as u64);
+        self.heard
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .get(host)
+            .is_some_and(|t| t.elapsed() <= max)
+    }
+}
+
+/// The boxes a store knows of: one per distinct agent URL (this daemon's
+/// included), and one per record marked unusable (a box we cannot reach
+/// but must not forget). Hosts added by hand without an agent are not
+/// boxes: they run no xdebbied and never lead.
+fn boxes(hosts: &BTreeMap<String, Host>, me: &str) -> std::collections::BTreeSet<String> {
+    let norm = |u: &str| u.trim_end_matches('/').to_ascii_lowercase();
+    let mut out: std::collections::BTreeSet<String> = hosts
+        .values()
+        .filter_map(|h| match (&h.agent, &h.unusable) {
+            (Some(a), _) => Some(norm(a)),
+            (None, Some(_)) => Some(format!("unusable:{}", h.name)),
+            (None, None) => None,
+        })
+        .collect();
+    out.insert(norm(me));
+    out
 }
 
 #[derive(Debug, Default)]
@@ -181,8 +238,48 @@ impl VolPatch {
 }
 
 impl<H: Hypervisor> Reconciler<H> {
+    fn is_mine(&self, h: &Host) -> bool {
+        self.cfg.hosts.iter().any(|m| m.name == h.name)
+    }
+
+    /// May this leader drive `h` now? Its record is fresh, and, in a
+    /// cluster, it is this box's own or this leader heard it itself
+    /// (the fence: a `last_seen` mirrored from the previous leader proves
+    /// nothing about who can reach the host now).
     pub fn healthy(&self, h: &Host) -> bool {
         h.is_healthy(Utc::now(), self.cfg.host_stale_secs)
+            && (self.leadership.is_standalone()
+                || self.is_mine(h)
+                || self.fence.heard_within(&h.name, self.cfg.host_stale_secs))
+    }
+
+    /// `Err(why)` when this leader has not heard more than half of the
+    /// boxes it knows of within `host_stale_secs`: placing a VM then could
+    /// place it a second time on the other side of a partition.
+    fn quorum(&self, hosts: &BTreeMap<String, Host>) -> Result<(), String> {
+        if self.leadership.is_standalone() {
+            return Ok(());
+        }
+        let me = self.leadership.me().api_url.clone();
+        let all = boxes(hosts, &me);
+        let heard: BTreeMap<String, Host> = hosts
+            .iter()
+            .filter(|(_, h)| {
+                self.is_mine(h) || self.fence.heard_within(&h.name, self.cfg.host_stale_secs)
+            })
+            .filter(|(_, h)| h.unusable.is_none())
+            .map(|(n, h)| (n.clone(), h.clone()))
+            .collect();
+        let heard = boxes(&heard, &me);
+        if heard.len() * 2 > all.len() {
+            Ok(())
+        } else {
+            Err(format!(
+                "not placing: this leader has heard {} of the {} boxes it knows of, not a majority (partition fence, xdebbie#64)",
+                heard.len(),
+                all.len()
+            ))
+        }
     }
 
     pub async fn run(self) {
@@ -191,21 +288,29 @@ impl<H: Hypervisor> Reconciler<H> {
         let mut leading = None;
         loop {
             t.tick().await;
-            let lead = self.leadership.is_leader().await;
-            if leading != Some(lead) {
-                if lead {
-                    info!("leader: reconciler active");
-                } else {
-                    info!("follower: reconciler idle, the leader decides");
-                }
-                leading = Some(lead);
+            self.turn(&mut leading).await;
+        }
+    }
+
+    /// One pass of [`run`]: tick if this box leads. `leading` is what the
+    /// last pass saw; a change is logged, and any change clears the fence
+    /// so a new term starts from nothing heard.
+    pub async fn turn(&self, leading: &mut Option<bool>) {
+        let lead = self.leadership.is_leader().await;
+        if *leading != Some(lead) {
+            if lead {
+                info!("leader: reconciler active");
+            } else {
+                info!("follower: reconciler idle, the leader decides");
             }
-            if !lead {
-                continue;
-            }
-            if let Err(e) = self.tick().await {
-                warn!(error = format!("{e:#}"), "reconcile tick failed");
-            }
+            self.fence.clear();
+            *leading = Some(lead);
+        }
+        if !lead {
+            return;
+        }
+        if let Err(e) = self.tick().await {
+            warn!(error = format!("{e:#}"), "reconcile tick failed");
         }
     }
 
@@ -403,6 +508,7 @@ impl<H: Hypervisor> Reconciler<H> {
                         Ok(c) => {
                             h.capacity = Some(c);
                             h.last_seen = Some(Utc::now());
+                            self.fence.hear(&name);
                         }
                         Err(e) => warn!(host = %name, error = format!("{e:#}"), "inventory failed"),
                     }
@@ -428,6 +534,25 @@ impl<H: Hypervisor> Reconciler<H> {
             .filter(|v| v.phase == VmPhase::Pending)
             .map(|v| v.id)
             .collect();
+        if pending.is_empty() {
+            return Ok(());
+        }
+        if let Err(why) = self.quorum(&self.store.read().await.hosts) {
+            return self
+                .store
+                .update(|s| {
+                    for id in &pending {
+                        if let Some(vm) = s.vms.get_mut(id)
+                            && vm.phase == VmPhase::Pending
+                            && vm.message.as_deref() != Some(&why)
+                        {
+                            vm.message = Some(why.clone());
+                            vm.updated = Utc::now();
+                        }
+                    }
+                })
+                .await;
+        }
         for id in pending {
             let policy = self.cfg.policy;
             let stale = self.cfg.host_stale_secs;
@@ -955,6 +1080,7 @@ mod tests {
             mesh: None,
             leadership: test_leader(),
             abe_ledger: Arc::default(),
+            fence: Default::default(),
         };
         let mut ids = vec![];
         for i in 0..2 {
@@ -1083,6 +1209,7 @@ mod tests {
             mesh: None,
             leadership: test_leader(),
             abe_ledger: Arc::default(),
+            fence: Default::default(),
         };
         let v = vm(VmSpec {
             name: "abe-vm".into(),
@@ -1155,6 +1282,7 @@ mod tests {
             mesh: None,
             leadership: test_leader(),
             abe_ledger: Arc::default(),
+            fence: Default::default(),
         };
         let v = vm(abe_spec("abe-vm", 8));
         let id = v.id;
@@ -1199,6 +1327,7 @@ mod tests {
             mesh: None,
             leadership: test_leader(),
             abe_ledger: Arc::default(),
+            fence: Default::default(),
         };
         let v = vm(abe_spec("big", 10));
         let id = v.id;
@@ -1298,6 +1427,7 @@ mod tests {
             mesh: None,
             leadership: test_leader(),
             abe_ledger: Arc::default(),
+            fence: Default::default(),
         };
         let v = vm(abe_spec("mv", 8));
         let id = v.id;
@@ -1393,6 +1523,7 @@ mod tests {
             mesh: None,
             leadership: test_leader(),
             abe_ledger: Arc::default(),
+            fence: Default::default(),
         };
         let v = vm(VmSpec {
             storage: Storage::Local,
@@ -1449,6 +1580,7 @@ mod tests {
             mesh: None,
             leadership: test_leader(),
             abe_ledger: Arc::default(),
+            fence: Default::default(),
         };
         let mk = |name: &str| {
             vm(VmSpec {
