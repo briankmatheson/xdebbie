@@ -638,6 +638,10 @@ pub async fn watch_pass(
             }
         }
     }
+    // Nothing of abe's here at all: no libvirt calls this pass.
+    if ctrls.is_empty() && want.is_empty() {
+        return;
+    }
     let doms = match hv.domain_disks(hosts).await {
         Ok(d) => d,
         Err(e) => {
@@ -649,10 +653,15 @@ pub async fn watch_pass(
         }
     };
     let by_libvirt: BTreeSet<&str> = doms.iter().map(|d| d.id.as_str()).collect();
+    let open = if ctrls.is_empty() {
+        Default::default()
+    } else {
+        hv.nvme.open_devs()
+    };
     let seen: Vec<Seen> = ctrls
         .iter()
         .map(|c| Seen {
-            open: hv.nvme.in_use(c),
+            open: hv.nvme.in_use(c, &open),
             wanted: want.contains_key(&c.subsysnqn) || by_libvirt.contains(c.subsysnqn.as_str()),
             ctrl: c.clone(),
         })

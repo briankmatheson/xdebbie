@@ -777,15 +777,20 @@ impl Nvme {
         out
     }
 
+    /// Every `/dev/nvme*` some process has open (one scan of `/proc`).
+    pub fn open_devs(&self) -> std::collections::BTreeSet<String> {
+        open_nvme_devs(Path::new(&self.proc_dir))
+    }
+
     /// Is any namespace of `c` in use on this host: a holder in sysfs (a
     /// device-mapper or md on top), or a process with it open (QEMU,
-    /// qemu-img, a mount)? Errs on the side of "in use": a namespace whose
-    /// holders cannot be read counts as held.
-    pub fn in_use(&self, c: &Ctrl) -> bool {
-        if c.namespaces.is_empty() {
-            return false;
-        }
+    /// qemu-img, a mount; `open` is [`Nvme::open_devs`])? Errs on the side
+    /// of "in use": a namespace whose holders cannot be read counts as held.
+    pub fn in_use(&self, c: &Ctrl, open: &std::collections::BTreeSet<String>) -> bool {
         for ns in &c.namespaces {
+            if open.contains(&format!("/dev/{ns}")) {
+                return true;
+            }
             let h = Path::new(&self.sys_block).join(ns).join("holders");
             match std::fs::read_dir(&h) {
                 Ok(mut rd) => {
@@ -797,8 +802,7 @@ impl Nvme {
                 Err(_) => return true,
             }
         }
-        let devs: Vec<String> = c.namespaces.iter().map(|n| format!("/dev/{n}")).collect();
-        open_anywhere(Path::new(&self.proc_dir), &devs)
+        false
     }
 
     /// Attach the volume; a no-op if already attached. A lost exporter
@@ -999,30 +1003,36 @@ pub fn round_up_mib(n: u64) -> u64 {
     n.div_ceil(MIB) * MIB
 }
 
-/// Does any process under `proc` hold one of `devs` open? Reads
+/// Every `/dev/nvme*` a process under `proc` holds open, from
 /// `/proc/<pid>/fd/*` links; processes it may not look into are skipped
 /// (xdebbied runs as root, so that is none in practice).
-fn open_anywhere(proc: &Path, devs: &[String]) -> bool {
+fn open_nvme_devs(proc: &Path) -> std::collections::BTreeSet<String> {
+    let mut out = std::collections::BTreeSet::new();
     let Ok(rd) = std::fs::read_dir(proc) else {
-        return false;
+        return out;
     };
     for p in rd.flatten() {
-        let name = p.file_name();
-        if !name.to_string_lossy().bytes().all(|b| b.is_ascii_digit()) {
+        if !p
+            .file_name()
+            .to_string_lossy()
+            .bytes()
+            .all(|b| b.is_ascii_digit())
+        {
             continue;
         }
         let Ok(fds) = std::fs::read_dir(p.path().join("fd")) else {
             continue;
         };
         for fd in fds.flatten() {
-            if let Ok(t) = std::fs::read_link(fd.path())
-                && devs.iter().any(|d| t.as_os_str() == d.as_str())
-            {
-                return true;
+            if let Ok(t) = std::fs::read_link(fd.path()) {
+                let t = t.to_string_lossy();
+                if t.starts_with("/dev/nvme") {
+                    out.insert(t.into_owned());
+                }
             }
         }
     }
-    false
+    out
 }
 
 /// Scan `<sys_class>/nvme*/subsysnqn` for `nqn`.
