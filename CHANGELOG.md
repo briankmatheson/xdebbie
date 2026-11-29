@@ -94,6 +94,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   leader wins the heal; from its stale view it can also hand out an
   address share another box holds), #75 (failover within the mirror lag starts a
   second copy), #76 (joins on both sides of a split).
+- Churn tests: a deleted box loses its VMs and NVMe controllers, and a
+  volume plugged into a running VM counts as open to the NVMe watch, as on
+  a real box. New invariant `volume_claims_released`; it found xdebbie #77
+  (deleting a box leaves its volume claims with abe, so its volumes are
+  refused on every other box until a retry is approved by hand), kept as
+  an ignored regression test.
 
 ### Changed
 - For exact replays in simulated time, and the same in the daemon: the

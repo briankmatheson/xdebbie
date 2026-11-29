@@ -334,8 +334,8 @@ impl Cluster {
         // The NVMe watch (#70, fenced.rs): every nvme_watch_secs, this
         // box's controllers that nothing here wants (no volume its store
         // attaches here or wants on a VM here) are dropped after the grace,
-        // decided by the real `fenced::plan`. Guests are not simulated, so
-        // nothing is ever "open".
+        // decided by the real `fenced::plan`. "Open": the volume is plugged
+        // into a VM that runs here (the guest holds the namespace).
         {
             let (store, world, lan) = (store.clone(), self.world.clone(), self.lan.clone());
             let me = self.members[idx].name.clone();
@@ -356,9 +356,14 @@ impl Cluster {
                                     .is_some_and(|vm| vm.host.as_deref() == Some(&me))
                         })
                     };
-                    let seen: Vec<crate::fenced::Seen> = world
-                        .lock()
-                        .unwrap()
+                    let w = world.lock().unwrap();
+                    // Open: plugged into a VM that runs here.
+                    let open = |id: &str| {
+                        w.plugged.get(id).is_some_and(|(b, vm)| {
+                            *b == me && w.running.get(&me).is_some_and(|r| r.contains(vm))
+                        })
+                    };
+                    let seen: Vec<crate::fenced::Seen> = w
                         .connected
                         .iter()
                         .filter(|(_, b)| b.contains(&me))
@@ -372,10 +377,11 @@ impl Cluster {
                                 port: 4420,
                                 namespaces: vec![],
                             },
-                            open: false,
+                            open: open(id),
                             wanted: wanted(id),
                         })
                         .collect();
+                    drop(w);
                     let now = origin + lan.now();
                     let acts = crate::fenced::plan(&seen, &mut mem, now, &wcfg, &|_| false);
                     let mut w = world.lock().unwrap();

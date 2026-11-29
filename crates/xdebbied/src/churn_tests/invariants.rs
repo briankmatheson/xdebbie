@@ -89,6 +89,10 @@ pub const INVARIANTS: &[(&str, &str)] = &[
         "a volume has one holder (abe's claim, #70), is connected (NVMe) only on the box that holds it, so never on two, and at rest only where the store says it is attached",
     ),
     (
+        "volume_claims_released",
+        "at rest no volume wanted on a VM of a running box is refused because a box that was deleted still holds its claim",
+    ),
+    (
         "shares_consistent",
         "storage shares never overlap, never change during a partition, and change only under a majority leader (#71)",
     ),
@@ -765,6 +769,7 @@ pub async fn at_rest(run: &mut Run) {
     run.advance(Duration::from_secs(150 + 30)).await;
     let st = run.c.store_of(leader).await;
     volumes_at_rest(run, &st);
+    volume_claims_released(run, &st);
 }
 
 async fn stores_converge(run: &mut Run) {
@@ -1026,10 +1031,89 @@ fn volumes_at_rest(run: &mut Run, st: &crate::store::State) {
         let want: BTreeSet<String> = v.attached.iter().map(|a| a.host.clone()).collect();
         let have = conn.get(id).cloned().unwrap_or_default();
         if want != have {
-            run.violation(
+            let vm = v
+                .attach_to
+                .or(v.attached.as_ref().map(|a| a.vm))
+                .and_then(|id| st.vms.get(&id))
+                .map(|vm| format!("vm {} {:?} on {:?}", vm.spec.name, vm.phase, vm.host));
+            let gone: Vec<&String> = want
+                .iter()
+                .chain(have.iter())
+                .filter(|h| !st.hosts.contains_key(*h))
+                .collect();
+            // A deleted box whose record a stale store brought back (#74).
+            let ghost = want.iter().chain(have.iter()).any(|h| {
+                st.hosts.contains_key(h) && run.c.members.iter().any(|m| m.deleted && m.name == *h)
+            });
+            // Still plugged into a VM that runs where it is connected, and
+            // the store has no attachment or detach under way for it: the
+            // record was lost when a stale store replaced the majority's.
+            let lost = {
+                let w = run.c.world();
+                v.attached.is_none()
+                    && w.plugged.get(id).is_some_and(|(b, vm)| {
+                        have.contains(b) && w.running.get(b).is_some_and(|r| r.contains(vm))
+                    })
+                    && !v
+                        .message
+                        .as_deref()
+                        .is_some_and(|m| m.contains("waiting for host") || m.starts_with("detach"))
+            } && run
+                .report
+                .violations
+                .iter()
+                .any(|x| x.invariant == "stale_leader_won");
+            let ghost = ghost || lost;
+            run.violation_caused(
                 "volume_one_holder",
-                format!("volume {id}: store says attached on {want:?}, connected on {have:?}"),
+                format!(
+                    "volume {id}: store says attached on {want:?}, connected on {have:?} (wanted by {vm:?}; hosts with no record: {gone:?}; message {:?})",
+                    v.message
+                ),
+                ghost.then_some("stale_leader_won"),
             );
         }
+    }
+}
+
+/// `volume_claims_released`: a box deleted from the mesh holds no claim on
+/// a volume the store wants on a VM of a box that runs.
+fn volume_claims_released(run: &mut Run, st: &crate::store::State) {
+    let claims = run.c.world().claims.clone();
+    let gone: BTreeSet<String> = run
+        .c
+        .members
+        .iter()
+        .filter(|m| m.deleted)
+        .map(|m| m.name.clone())
+        .collect();
+    let live: BTreeSet<String> = run
+        .c
+        .live_members()
+        .into_iter()
+        .map(|i| run.c.members[i].name.clone())
+        .collect();
+    let mut stuck = vec![];
+    for (id, v) in &st.volumes {
+        let Some(vm) = v.attach_to.and_then(|vm| st.vms.get(&vm)) else {
+            continue;
+        };
+        let on = vm.host.clone().unwrap_or_default();
+        if let Some(holder) = claims.get(id)
+            && gone.contains(holder)
+            && live.contains(&on)
+            && holder != &on
+        {
+            stuck.push(format!(
+                "{id} (wanted on {} on {on}, claim held by deleted {holder}: {:?})",
+                vm.spec.name, v.message
+            ));
+        }
+    }
+    if !stuck.is_empty() {
+        run.violation(
+            "volume_claims_released",
+            format!("volumes stuck on a deleted box's claim: {stuck:?}"),
+        );
     }
 }

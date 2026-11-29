@@ -822,9 +822,18 @@ impl Run {
                     .collect();
                 let b = self.pick(&idle)?;
                 let name = self.c.members[b].name.clone();
-                // The box is switched off for good, then removed.
+                // The box is switched off for good, then removed: its VMs
+                // and NVMe controllers go with it; abe keeps its claims.
                 self.c.kill(b);
                 self.c.members[b].deleted = true;
+                {
+                    let mut w = self.c.world();
+                    w.power_off(&name);
+                    for boxes in w.connected.values_mut() {
+                        boxes.remove(&name);
+                    }
+                    w.plugged.retain(|_, (pb, _)| *pb != name);
+                }
                 self.apply_net();
                 let r = self
                     .c

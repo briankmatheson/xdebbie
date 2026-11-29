@@ -244,3 +244,97 @@ fn stale_leader_hands_out_a_share_another_box_holds() {
         .collect();
     assert!(f.is_empty(), "{}", r.describe(&[]));
 }
+
+/// Sweep seed 303 (cut down): a volume is attached to a VM on box X,
+/// which takes abe's claim. The VM is deleted (the volume is unplugged;
+/// the claim stays X's, as fenced volumes keeps it), then box X is removed
+/// from the mesh (`DELETE /v1/hosts`). Asked for on a VM of another box,
+/// the volume is refused for good: abe still says X holds it, and nothing
+/// releases a deleted box's claims. Only an approved retry (two admins or
+/// an owner) would take it.
+#[tokio::test(start_paused = true)]
+#[ignore = "bug xdebbie#77: deleting a box leaves its volume claims with abe; its volumes are refused everywhere until a retry is approved by hand"]
+async fn deleting_a_box_leaves_its_volume_claims_stuck() {
+    use reqwest::Method;
+    use serde_json::json;
+    let mut run = Run::new(303, 4).await;
+    let l = leader(&run).await;
+    run.play(&[(s(1), Event::CreateVolume)]).await;
+    let st = run.c.store_of(l).await;
+    let vol = st.volumes.keys().next().unwrap().clone();
+    // A VM on a box other than the leader.
+    let vm = st
+        .vms
+        .values()
+        .find(|v| {
+            v.host
+                .as_deref()
+                .is_some_and(|h| h != run.c.members[l].name)
+        })
+        .unwrap()
+        .clone();
+    let x = vm.host.clone().unwrap();
+    let attach = |id: uuid::Uuid| Some(json!({ "vm": id }));
+    let (code, _) = run
+        .c
+        .request(
+            l,
+            Method::POST,
+            &format!("/v1/volumes/{vol}/attach"),
+            attach(vm.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(code, 202);
+    run.soak(s(20), s(5)).await;
+    assert_eq!(run.c.world().claims.get(&vol), Some(&x), "attached on {x}");
+    // Every VM on X goes, then X itself.
+    for v in run.c.store_of(l).await.vms.values() {
+        if v.host.as_deref() == Some(&x) {
+            run.c
+                .request(l, Method::DELETE, &format!("/v1/vms/{}", v.id), None)
+                .await
+                .unwrap();
+        }
+    }
+    run.soak(s(30), s(5)).await;
+    let xi = run.c.members.iter().position(|m| m.name == x).unwrap();
+    run.c.kill(xi);
+    run.c.members[xi].deleted = true;
+    run.c.lan.set_unplugged(xi, true);
+    let (code, _) = run
+        .c
+        .request(l, Method::DELETE, &format!("/v1/hosts/{x}"), None)
+        .await
+        .unwrap();
+    assert_eq!(code, 204);
+    // The volume on a VM of another box (not X, not deleted).
+    let other = run
+        .c
+        .store_of(l)
+        .await
+        .vms
+        .values()
+        .find(|v| v.host.as_deref().is_some_and(|h| h != x))
+        .unwrap()
+        .clone();
+    let (code, _) = run
+        .c
+        .request(
+            l,
+            Method::POST,
+            &format!("/v1/volumes/{vol}/attach"),
+            attach(other.id),
+        )
+        .await
+        .unwrap();
+    assert_eq!(code, 202);
+    run.soak(s(60), s(5)).await;
+    let r = run.finish().await;
+    let f: Vec<_> = r
+        .violations
+        .iter()
+        .filter(|v| v.invariant == "volume_claims_released")
+        .collect();
+    assert!(f.is_empty(), "{}", r.describe(&[]));
+}
