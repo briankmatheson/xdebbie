@@ -59,15 +59,7 @@ The examples use box 0, underlay address `10.22.0.1`. On box N use
    echo nvme-tcp | sudo tee /etc/modules-load.d/nvme-tcp.conf
    ```
 
-3. Open abe's API and its NVMe/TCP range on the underlay only. Leave
-   `xdebbie` out of the comments, or bootstrap deletes the rules:
-
-   ```bash
-   sudo ufw allow in on wg-flock proto tcp from 10.22.0.0/16 to any port 23000:23999 comment 'abe nvme/tcp'
-   sudo ufw allow in on wg-flock proto tcp from 10.22.0.0/16 to any port 2 comment 'abe api'
-   ```
-
-4. Tell xdebbied: add one line to this box's `[[hosts]]` entry in
+3. Tell xdebbied: add one line to this box's `[[hosts]]` entry in
    `/etc/xdebbie/xdebbied.toml`, then restart:
 
    ```toml
@@ -80,6 +72,26 @@ The examples use box 0, underlay address `10.22.0.1`. On box N use
    ```bash
    sudo systemctl restart xdebbied
    ```
+
+4. Check the firewall. Bootstrap (run on every start) opens abe's API port
+   and its export range (`abe_port_min`..`abe_port_max`, 23000-23999) on
+   the underlay, from the underlay network, to the `abe` URL's address
+   only, because that address is on the underlay:
+
+   ```bash
+   sudo ufw status | grep 'xdebbie abe'
+   ```
+
+   ```text
+   10.22.0.1 23000:23999/tcp on wg-flock ALLOW IN    10.22.0.0/16   # xdebbie abe nvme/tcp on wg-flock
+   10.22.0.1 2/tcp on wg-flock          ALLOW IN    10.22.0.0/16   # xdebbie abe api 2 on wg-flock
+   ```
+
+   Without them other boxes reach abe by ping but not by TCP: volume
+   create on this box fails with a connect timeout, and VMs elsewhere cannot
+   attach its volumes. Boxes set up before 0.26 may carry the hand-made
+   rules this step used to add (`abe nvme/tcp`, `abe api`); they do no harm,
+   and `sudo ufw delete` removes them.
 
 5. Create a VM on abe disks:
 
@@ -285,6 +297,10 @@ hosts without abe.
 
 ## If it goes wrong
 
+- If volume create on one box times out from another (`tcp connect error:
+  deadline has elapsed` on `https://10.22.BOX.1:2`) while ping works, then
+  that box's ufw lacks the abe rules: check its `abe` URL is the underlay
+  address and run `sudo xdebbied bootstrap` (step 4).
 - If the VM stays `Pending` with `no abe`, then the host's `[[hosts]]`
   entry has no `abe` line, or it is in the wrong table.
 - If it says `abe capacity unknown`, then xdebbied has not read abe's

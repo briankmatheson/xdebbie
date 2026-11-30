@@ -52,10 +52,12 @@ comment starting `xdebbie`.
 | 67 | UDP | the bridge only | The DHCP responder. |
 | 23000-23999 | TCP | the storage bridge only | ABE NVMe/TCP exports, when `storage_cidr` is set. |
 | 2 (or the `abe` URL's port) | TCP | the storage bridge only | ABE's API, when `storage_cidr` is set. |
+| 23000-23999 (`abe_port_min`..`abe_port_max`) and the `abe` URL's port | TCP | the underlay network, on `wg-flock`, to the `abe` URL's address only | ABE's exports and API for the other boxes, when this box's `[[hosts]]` `abe` URL is an underlay address (`10.22.BOX.1`). |
 | 49152-49215 | TCP | other hosts | libvirt's live-migration data. Not opened by bootstrap. |
 
-ABE's own ports on the underlay are opened when ABE is set up; see
-[abe-backed disks](../storage/abe.md#set-up-abe-on-a-host). abe's default
+ABE's ports on the underlay follow the box's own `abe` URL: bootstrap
+opens them when that URL's address is on the underlay (see
+[abe-backed disks](../storage/abe.md#set-up-abe-on-a-host)). abe's default
 listen address, `10.222.222.0:2`, is on the box's loopback (abe adds it
 to `lo`) and serves only the box itself, so no rule opens it; other boxes
 use the address in the host's `abe` URL.

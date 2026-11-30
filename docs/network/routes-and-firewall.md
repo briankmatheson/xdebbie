@@ -33,10 +33,11 @@ Everything else is accepted on the mesh's own interfaces only:
 | 6081/udp (Geneve, `dstport`) | the underlay | `xdebbie geneve on wg-flock` |
 | 67/udp (DHCP) | the bridge | `xdebbie dhcp on virbr-xdebbie` |
 | 23000-23999/tcp and abe's API port | the storage bridge, from `storage_cidr` | `xdebbie abe ... on virbr-abe` |
+| abe's export range and API port, to the `abe` URL's address | the underlay, from the underlay network, when this box's `abe` URL is on it | `xdebbie abe ... on wg-flock` |
 | forward out of the bridge | from the overlay | `xdebbie vm egress ...` |
 | forward from the underlay into the bridge | only with `mesh_routed` | `xdebbie mesh ... to vms via wg-flock` |
 
-Services you run beside xdebbied (abe on the underlay, a DNS server, an apt
+Services you run beside xdebbied (a DNS server, an apt
 proxy) need their own rules. Leave `xdebbie` out of their comments, or
 bootstrap deletes them as strays.
 

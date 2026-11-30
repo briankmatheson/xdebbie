@@ -20,6 +20,15 @@
 //! | Geneve (`[mesh].dstport`) | underlay |
 //! | DHCP (67/udp) | bridge |
 //! | abe API and NVMe/TCP (23000-23999/tcp) | storage bridge, from the storage network |
+//! | abe API and NVMe/TCP, to this box's abe address | underlay, from the underlay network, when this box's `[[hosts]]` `abe` URL is on it |
+//!
+//! **abe on the underlay**: other boxes reach this box's abe over WireGuard
+//! (`ABE_LISTEN`/`ABE_TRADDR` on `10.22.BOX.1`). Its API port (from the
+//! `abe` URL) and its export range (`abe_port_min`..`abe_port_max`) are
+//! accepted on the underlay, to that address only; abe itself fences each
+//! export to the one client it claimed it for. These were a manual step
+//! before, missed on simply (2026-11-30: volumes there unreachable from
+//! timesink, ping fine, TCP dropped by ufw).
 //!
 //! **Storage bridge** (`[network] storage_cidr`, `[[hosts]] storage_bridge`,
 //! e.g. `virbr-abe` on 10.24/16): VMs reach this host's abe there and
@@ -87,6 +96,24 @@ pub struct FirewallSpec {
     pub egress: Option<Egress>,
     /// The storage bridge, if any.
     pub storage: Option<StorageFw>,
+    /// This box's abe on the underlay, if its `abe` URL is there.
+    pub underlay_abe: Option<UnderlayAbe>,
+}
+
+/// What the underlay lets in for this box's abe: other boxes' hosts
+/// attaching its volumes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnderlayAbe {
+    /// The underlay interface (`wg-flock`).
+    pub iface: String,
+    /// The underlay network, e.g. `10.22.0.0/16`: who may connect.
+    pub net: String,
+    /// abe's address on it (the `abe` URL's host): what they connect to.
+    pub addr: Ipv4Addr,
+    /// abe's API port (the `abe` URL's port; 2 when unset).
+    pub api_port: u16,
+    /// abe's export range (`abe_port_min`, `abe_port_max`).
+    pub exports: (u16, u16),
 }
 
 /// What the storage bridge lets in: abe, from the storage network.
@@ -177,6 +204,20 @@ impl FirewallSpec {
                     abe_api_ports,
                 })
             });
+        let underlay_abe = mesh.as_ref().and_then(|m| {
+            let url = reqwest::Url::parse(cfg.hosts.first()?.abe.as_deref()?).ok()?;
+            let addr: Ipv4Addr = url.host_str()?.parse().ok()?;
+            in_net(addr, &underlay_net).then(|| UnderlayAbe {
+                iface: m.underlay.clone(),
+                net: underlay_net.clone(),
+                addr,
+                api_port: url.port_or_known_default().unwrap_or(2),
+                exports: (
+                    cfg.abe_port_min.min(cfg.abe_port_max),
+                    cfg.abe_port_max.max(cfg.abe_port_min),
+                ),
+            })
+        });
         Self {
             api_port: cfg.effective_listen().port(),
             local_nets: local_ipv4_prefixes(),
@@ -196,6 +237,7 @@ impl FirewallSpec {
             },
             egress,
             storage,
+            underlay_abe,
         }
     }
 
@@ -265,6 +307,21 @@ impl FirewallSpec {
                 )));
             }
         }
+        if let Some(u) = &self.underlay_abe {
+            let (ifc, net, addr) = (&u.iface, &u.net, u.addr);
+            let range = if u.exports.0 == u.exports.1 {
+                u.exports.0.to_string()
+            } else {
+                format!("{}:{}", u.exports.0, u.exports.1)
+            };
+            r.push(args(&format!(
+                "allow in on {ifc} proto tcp from {net} to {addr} port {range} comment 'xdebbie abe nvme/tcp on {ifc}'"
+            )));
+            r.push(args(&format!(
+                "allow in on {ifc} proto tcp from {net} to {addr} port {p} comment 'xdebbie abe api {p} on {ifc}'",
+                p = u.api_port
+            )));
+        }
         r
     }
 
@@ -333,6 +390,25 @@ impl FirewallSpec {
         out.push_str("}\n");
         Some(out)
     }
+}
+
+/// Whether `addr` is in `net` (`a.b.c.d/n`).
+fn in_net(addr: Ipv4Addr, net: &str) -> bool {
+    let Some((base, len)) = net.split_once('/') else {
+        return false;
+    };
+    let (Ok(base), Ok(len)) = (base.parse::<Ipv4Addr>(), len.parse::<u32>()) else {
+        return false;
+    };
+    if len > 32 {
+        return false;
+    }
+    let mask = if len == 0 {
+        0
+    } else {
+        u32::MAX.checked_shl(32 - len).unwrap_or(0)
+    };
+    u32::from(addr) & mask == u32::from(base) & mask
 }
 
 fn quote(s: &str) -> String {
@@ -628,7 +704,90 @@ mod tests {
                 routed_from: None,
             }),
             storage: None,
+            underlay_abe: None,
         }
+    }
+
+    #[test]
+    fn underlay_takes_this_boxs_abe_from_the_underlay_only() {
+        // simply, 2026-11-30: abe on 10.22.5.1, no storage bridge; ufw dropped timesink's TCP
+        let mut s = full();
+        s.underlay_abe = Some(UnderlayAbe {
+            iface: "wg-flock".into(),
+            net: "10.22.0.0/16".into(),
+            addr: "10.22.5.1".parse().unwrap(),
+            api_port: 2,
+            exports: (23000, 23999),
+        });
+        let rules: Vec<String> = s.rules().iter().map(|r| r.join(" ")).collect();
+        assert!(rules.contains(&"allow in on wg-flock proto tcp from 10.22.0.0/16 to 10.22.5.1 port 23000:23999 comment xdebbie abe nvme/tcp on wg-flock".to_string()), "{rules:#?}");
+        assert!(rules.contains(&"allow in on wg-flock proto tcp from 10.22.0.0/16 to 10.22.5.1 port 2 comment xdebbie abe api 2 on wg-flock".to_string()), "{rules:#?}");
+        assert_eq!(rules.iter().filter(|r| r.contains("abe")).count(), 2);
+        // comments stay unique beside the storage bridge's
+        s.storage = Some(StorageFw {
+            bridge: "virbr-abe".into(),
+            net: "10.24.0.0/16".into(),
+            abe_api_ports: vec![2],
+        });
+        let c = s.wanted_comments();
+        let mut d = c.clone();
+        d.sort();
+        d.dedup();
+        assert_eq!(c.len(), d.len(), "{c:?}");
+        // a one-port range is a port
+        s.underlay_abe.as_mut().unwrap().exports = (23000, 23000);
+        assert!(
+            s.rules()
+                .iter()
+                .any(|r| r.join(" ").contains("to 10.22.5.1 port 23000 comment"))
+        );
+    }
+
+    fn simply_like(abe: &str) -> crate::config::Config {
+        toml::from_str(&format!(
+            r#"
+[[hosts]]
+name = "simplyaviary.example"
+uri = "qemu:///system"
+bridge = "virbr-xdebbie"
+storage_pool = "xdebbie"
+abe = "{abe}"
+
+[mesh]
+box = 5
+"#
+        ))
+        .unwrap()
+    }
+
+    #[test]
+    fn from_config_opens_abe_on_the_underlay_when_its_url_is_there() {
+        let u = FirewallSpec::from_config(&simply_like("https://10.22.5.1:2"))
+            .underlay_abe
+            .expect("abe on 10.22.5.1 is on the underlay");
+        assert_eq!(u.iface, "wg-flock");
+        assert_eq!(u.net, "10.22.0.0/16");
+        assert_eq!(u.addr, "10.22.5.1".parse::<Ipv4Addr>().unwrap());
+        assert_eq!((u.api_port, u.exports), (2, (23000, 23999)));
+        // abe's default loopback address, or a name: not on the underlay, nothing opened
+        assert_eq!(
+            FirewallSpec::from_config(&simply_like("https://10.222.222.0:2")).underlay_abe,
+            None
+        );
+        assert_eq!(
+            FirewallSpec::from_config(&simply_like("https://abe.example:2")).underlay_abe,
+            None
+        );
+    }
+
+    #[test]
+    fn in_net_matches_the_prefix() {
+        assert!(in_net("10.22.5.1".parse().unwrap(), "10.22.0.0/16"));
+        assert!(!in_net("10.222.222.0".parse().unwrap(), "10.22.0.0/16"));
+        assert!(!in_net("10.23.0.1".parse().unwrap(), "10.22.0.0/16"));
+        assert!(in_net("1.2.3.4".parse().unwrap(), "0.0.0.0/0"));
+        assert!(!in_net("1.2.3.4".parse().unwrap(), "junk"));
+        assert!(!in_net("1.2.3.4".parse().unwrap(), "1.2.3.4/40"));
     }
 
     #[test]
