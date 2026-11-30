@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Bootstrap opens abe's ports on the underlay: the API port (from the box's
+  own `[[hosts]]` `abe` URL) and the export range (`abe_port_min`..
+  `abe_port_max`) on `wg-flock`, from the underlay network, to that
+  address only, when the URL's address is on the underlay. They were a
+  manual setup step; a box that missed it (simply, 2026-11-30) answered
+  ping but dropped TCP, so volumes could not be made there from the leader
+  nor attached from other boxes. Rules are tagged `xdebbie abe ... on
+  wg-flock`; hand-made `abe nvme/tcp` / `abe api` rules may be deleted.
+
 ## [0.25.0] - 2026-11-28
 
 Fenced volumes, abe on port 2, and the groundwork for the storage network.
