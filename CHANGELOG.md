@@ -14,6 +14,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   value; change `[[hosts]] cpu_overcommit` to move an existing box.
 
 ### Fixed
+- The package ships `/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie`
+  (a conffile): qemu may read seed ISOs, LVM thin LVs and ABE NVMe/TCP
+  namespaces. simplyaviary's first VM with an ABE root disk could not
+  start: AppArmor denied the seed ISO and the namespace's sysfs, and the
+  box had no local rules at all.
 - Bootstrap opens abe's ports on the underlay: the API port (from the box's
   own `[[hosts]]` `abe` URL) and the export range (`abe_port_min`..
   `abe_port_max`) on `wg-flock`, from the underlay network, to that

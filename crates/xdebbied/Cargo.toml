@@ -43,8 +43,9 @@ assets = [
     ["../../docs/reference/configuration.md", "usr/share/doc/xdebbied/", "644"],
     ["assets/modules-load.d/xdebbie-mesh.conf", "etc/modules-load.d/", "644"],
     ["assets/apparmor.d/local/wg", "etc/apparmor.d/local/", "644"],
+    ["assets/apparmor.d/abstractions/libvirt-qemu.d/xdebbie", "etc/apparmor.d/abstractions/libvirt-qemu.d/", "644"],
 ]
-conf-files = ["/etc/modules-load.d/xdebbie-mesh.conf", "/etc/apparmor.d/local/wg"]
+conf-files = ["/etc/modules-load.d/xdebbie-mesh.conf", "/etc/apparmor.d/local/wg", "/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie"]
 maintainer-scripts = "debian/"
 systemd-units = { unit-name = "xdebbied", enable = true }
 

@@ -31,6 +31,7 @@ installs.
 | `/etc/sysctl.d/90-xdebbie-forward.conf` | root | Turns on IPv4 forwarding. |
 | `/etc/modules-load.d/xdebbie-mesh.conf` | root | Loads `geneve` and `wireguard` at boot. |
 | `/etc/apparmor.d/local/wg` | root | Lets `wg` read `/var/lib/xdebbie/wg.key`. |
+| `/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie` | root | Conffile: lets qemu read seed ISOs (default pool path), LVM thin LVs (`/dev/dm-*`) and ABE NVMe/TCP namespaces. Your own rules go in `local/abstractions/libvirt-qemu`. |
 | `/usr/lib/systemd/system/xdebbied.service` | root | The service. |
 
 The `/var/lib/xdebbie/*.json` files sit beside `state_file`; change

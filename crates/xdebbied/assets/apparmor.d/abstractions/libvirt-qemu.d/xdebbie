@@ -1,0 +1,18 @@
+# xdebbied: what qemu may open under libvirt's per-VM AppArmor profiles.
+# Debian's abstractions/libvirt-qemu includes this directory; libvirt builds
+# each VM's profile at start, so no reload is needed. Your own rules go in
+# local/abstractions/libvirt-qemu. docs/reference/files-and-ports.md.
+
+# cloud-init seed ISOs in the xdebbie storage pool (default pool path);
+# k: qemu locks every disk image, read-only ones too
+/var/lib/libvirt/xdebbie/*-seed.iso rk,
+
+# VM disks on LVM thin LVs (/dev/<vg>/<lv> resolves to /dev/dm-N)
+/dev/dm-* rwk,
+/dev/mapper/* rwk,
+/run/lvm/* rw,
+/etc/lvm/** r,
+
+# VM disks on ABE volumes: NVMe/TCP namespaces and their sysfs
+/dev/nvme* rwk,
+/sys/devices/virtual/nvme-subsystem/** r,
