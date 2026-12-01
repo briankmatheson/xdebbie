@@ -85,6 +85,10 @@ Likewise the token in `schedule_token_file` opens only the dry run,
 It creates nothing: hand it to a caller that asks whether one more VM
 would fit before it asks a cluster for one.
 
+The token in `volumes_token_file` opens the [volume routes](#volumes)
+and `GET /v1/qos`, and answers `403` everywhere else: hand it to a CSI
+driver such as abe-csi.
+
 ## Fenced volumes
 
 Volumes a box backs off from or gave up on ([Fenced volumes](../storage/fenced-volumes.md)).
@@ -198,6 +202,8 @@ Vm status fields: `phase` (`Pending`, `Provisioning`, `Running`, `Stopped`,
 Standalone abe volumes with their own lifecycle, hot-plugged into VMs on
 their virtio-scsi controller. The host does the NVMe/TCP; the guest never needs a route to
 ABE. This is what the `abe-csi` driver uses from inside Kubernetes VMs.
+Besides the cluster token and cluster certificates, the token in
+`volumes_token_file` opens these routes and `GET /v1/qos`, and nothing else.
 
 | Method | Path | Notes |
 |---|---|---|

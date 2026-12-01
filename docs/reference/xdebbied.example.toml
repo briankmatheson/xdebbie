@@ -36,6 +36,7 @@ token_file = "/etc/xdebbie/token"
 # settings_token_file = "/etc/xdebbie/settings-token"  # /v1/settings only
 # enroll_token_file = "/etc/xdebbie/enroll-token"  # xdj enrolments only
 # schedule_token_file = "/etc/xdebbie/schedule-token"  # POST /v1/schedule only
+# volumes_token_file = "/etc/xdebbie/volumes-token"  # /v1/volumes, GET /v1/qos
 # HTTPS: bootstrap makes this certificate from the cluster CA. Remove
 # both lines for plain HTTP (not on a LAN).
 tls_cert = "/etc/xdebbie/api-cert.pem"

@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `volumes_token_file`: a token that opens the volume API (`GET`/`POST
+  /v1/volumes`, `GET`/`DELETE /v1/volumes/{id}`, `POST
+  /v1/volumes/{id}/attach`, `/detach`, `/grow`) and `GET /v1/qos`, and
+  answers 403 everywhere else. It is everything abe-csi calls, so the CSI
+  driver's Secret no longer has to hold the cluster token, which can also
+  delete VMs, rotate the token and change settings. Like the other narrow
+  tokens it is optional, not rotated, and the same file goes on every box
+  the driver reaches. `bootstrap` sets `/etc/xdebbie/volumes-token` to
+  root:root 0400 when it is there.
+
 ### Changed
 - No CPU overcommit by default: `cpu_overcommit` defaults to 1.0 (was 4.0)
   and bootstrap writes 1.0 (was 2.0), so a host schedules as many vCPUs as

@@ -239,6 +239,11 @@ fn identity_block(advertise_host: &str, join: Option<&str>) -> Block {
         s("/etc/xdebbie/schedule-token"),
         "POST /v1/schedule only",
     ));
+    lines.push(example(
+        "volumes_token_file",
+        s("/etc/xdebbie/volumes-token"),
+        "/v1/volumes, GET /v1/qos",
+    ));
     lines.extend(comments(
         "HTTPS: bootstrap makes this certificate from the cluster CA. Remove\n\
          both lines for plain HTTP (not on a LAN).",
@@ -876,6 +881,7 @@ const KEEP_SCALARS: &[&str] = &[
     "settings_token_file",
     "enroll_token_file",
     "schedule_token_file",
+    "volumes_token_file",
     "tls_cert",
     "tls_key",
     "ca_url",

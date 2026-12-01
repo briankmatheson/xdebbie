@@ -13,6 +13,8 @@ sees a local disk. In our fio runs that beat an initiator inside the guest
 
 - abe set up on at least one host ([abe-backed disks](abe.md#set-up-abe-on-a-host)).
 - A running VM to attach to.
+- For a CSI driver: the volumes token, which opens these calls and
+  nothing else ([A volumes token for a CSI driver](../compute/security.md#a-volumes-token-for-a-csi-driver)).
 
 ## Create and attach a volume
 

@@ -171,7 +171,9 @@ fn chown_config_dir(cfg_dir: &Path) {
         let name = entry.file_name();
         let name = name.to_string_lossy();
         match name.as_ref() {
-            "token" | "token.previous" | "api-key.pem" | "api-ca-key.pem" => fix(&path, 0o400, 0), // root:root
+            "token" | "token.previous" | "volumes-token" | "api-key.pem" | "api-ca-key.pem" => {
+                fix(&path, 0o400, 0)
+            } // root:root
             "xdebbied.toml" | "xdebbie_env" | "api-ca.pem" | "api-cert.pem" => {
                 fix(&path, 0o440, gid)
             } // root:xdebbie

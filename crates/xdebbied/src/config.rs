@@ -40,6 +40,12 @@ pub struct Config {
     /// before it asks for one (the aviary page's Add node).
     #[serde(default)]
     pub schedule_token_file: Option<PathBuf>,
+    /// A token that opens the volume API (`/v1/volumes...`) and `GET
+    /// /v1/qos` and nothing else, for a CSI driver (abe-csi) that creates,
+    /// attaches, grows and deletes volumes but must not touch VMs, hosts,
+    /// tokens or settings.
+    #[serde(default)]
+    pub volumes_token_file: Option<PathBuf>,
     /// PEM certificate chain and key. Both set = HTTPS; neither = plain HTTP.
     #[serde(default)]
     pub tls_cert: Option<PathBuf>,

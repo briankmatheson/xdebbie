@@ -59,6 +59,8 @@ pub struct Tokens {
     enroll: Option<String>,
     /// `schedule_token_file`: the placement dry run (`POST /v1/schedule`) only.
     schedule: Option<String>,
+    /// `volumes_token_file`: the volume API and `GET /v1/qos` only (abe-csi).
+    volumes: Option<String>,
 }
 
 impl Tokens {
@@ -95,6 +97,7 @@ impl Tokens {
             settings: None,
             enroll: None,
             schedule: None,
+            volumes: None,
         }
     }
 
@@ -114,6 +117,20 @@ impl Tokens {
     pub fn with_schedule_token(mut self, token: Option<String>) -> Self {
         self.schedule = token.filter(|t| !t.is_empty());
         self
+    }
+
+    /// Also accept `token` for the volume API and `GET /v1/qos` (and
+    /// nothing else).
+    pub fn with_volumes_token(mut self, token: Option<String>) -> Self {
+        self.volumes = token.filter(|t| !t.is_empty());
+        self
+    }
+
+    /// Is `presented` the volumes-only token?
+    pub fn accepts_volumes(&self, presented: &str) -> bool {
+        self.volumes
+            .as_deref()
+            .is_some_and(|s| constant_time_eq(presented.as_bytes(), s.as_bytes()))
     }
 
     /// Is `presented` the dry-run-only token?
