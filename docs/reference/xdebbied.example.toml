@@ -207,8 +207,8 @@ keepalive = 25                      # seconds; 0 = off
 # address = "10.22.5.1"             # default: 10.22.<box>.1
 # prefix = 16
 
-# One [[mesh.peers]] per other box. Enrolment and `xdctl mesh peer`
-# add them through the API (mesh.json), so this file rarely lists any.
+# One [[mesh.peers]] per other box. `xdctl mesh peer add` adds them
+# through the API (mesh.json), so this file rarely lists any.
 # [[mesh.peers]]
 # box = 1
 # pubkey = "PEER_PUBLIC_KEY"        # `xdctl mesh wg` on that box

@@ -133,6 +133,8 @@ hosts failed it.
 | `cordoned` | `xdctl host uncordon HOST` |
 | `unhealthy` | the leader has not reached the host for `host_stale_secs`; check its libvirt and the mesh |
 | `capacity unknown` | the host has not been read yet; wait a pass, then check `xdctl host describe HOST` |
+| `vm cap per box (max_vms_per_box)` | the host runs `max_vms_per_box` (250) VMs already; add a host |
+| `abe on a remote host without an agent ...` | the host was added by hand with a remote `uri` and no xdebbied of its own, so nobody can run `nvme connect` there; install xdebbied on it, or use `--storage local` |
 | `no abe`, `abe capacity`, `abe pool full`, `abe capacity unknown` | [abe-backed disks](../storage/abe.md#if-it-goes-wrong) |
 | `pinned elsewhere` | pinned to a host the leader does not know yet; a box registers within seconds of its daemon starting |
 | `failure domain`, `labels`, `not control-plane eligible`, `strict anti-affinity` | the VM's placement rules exclude every host ([Scheduling](../compute/scheduling.md#filters)) |

@@ -82,7 +82,7 @@ blackhole 10.24.0.0/16 metric 4294967295   # storage network
 its address goes away (the bridge is deleted, the WireGuard link torn down,
 the mesh disabled), the connected route goes with it, and without a
 blackhole the traffic would follow the default route out to the LAN or the
-internet. With it, the packets are dropped: a local sender gets `EINVAL`,
+Internet. With it, the packets are dropped: a local sender gets `EINVAL`,
 a forwarded packet no ICMP.
 
 **The metric.** Route priority is a 32-bit number and lower wins, so

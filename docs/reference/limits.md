@@ -15,6 +15,8 @@ themselves are in [Configuration](configuration.md).
 | Client numbers (xdj) | 1-254, not a box's or peer's | `mesh/validate.rs` | refused; boxes and clients share the space |
 | Boxes per overlay | one `/24` each: `2^(24 - prefix)`; a `/16` holds 256 (ids stop at 253) | `capacity()` (`bootstrap/addr.rs`) | bootstrap fails: *has room for N box(es)*; longer than `/24` fails outright |
 | VM addresses per box | `.2`-`.254` of the box's `/24`: 253 | `box_block()` (`bootstrap/addr.rs`) | no address, no VM |
+| VMs per box | 250 | `max_vms_per_box` (`DEFAULT_MAX_VMS_PER_HOST`, `xdebbie-core`) | placement and migration refuse the box: `vm cap per box (max_vms_per_box)`; a cap that does not fit `box_share_prefix` is refused at start |
+| Box address share | `/24` of `cidr` and of `storage_cidr` | `box_share_prefix` (`DEFAULT_SHARE_PREFIX`, `shares.rs`) | between `cidr`'s prefix and 30, or the config is refused |
 | Default pool without bootstrap's layout | network + 16 to the last host | `POOL_SKIP` (`dhcp/model.rs`) | the same |
 | `[network] cidr` prefix | 8-30 | `Cidr::new` (`dhcp/model.rs`) | config refused |
 | `storage_cidr` | same prefix as `cidr`, not `cidr` itself | `dhcp/model.rs` | config refused |
@@ -105,7 +107,9 @@ themselves are in [Configuration](configuration.md).
 | abe `/version` cache | 60 s | `FEATURE_TTL` (`abe.rs`) | |
 | NVMe/TCP I/O queues | 4 per connect | `NVME_IO_QUEUES` | |
 | NVMe/TCP queue depth | kernel default, 128 (*inherited*) | | requests wait in the guest |
-| Controller loss | retry for ever (`--ctrl-loss-tmo -1`) | `abe.rs` | the guest stalls instead of erroring |
+| Controller loss | the kernel reconnects every 10 s for 600 s (`--reconnect-delay`, `--ctrl-loss-tmo`) | `nvme_reconnect_delay_secs`, `nvme_ctrl_loss_tmo_secs` (`CTRL_LOSS_TMO_SECS`, `abe.rs`) | the controller is deleted and the guest sees I/O errors; `-1` retries for ever and the guest stalls instead |
+| Failed claim or connect | 1 s, doubling with 20% jitter, to 300 s | `nvme_retry_first_secs`, `nvme_retry_max_secs` | a refusal is given up at the cap, until two admins or an owner approve a retry |
+| NVMe watch | every 30 s; an unused controller goes after 120 s; one not live for 120 s has its claim read | `nvme_watch_secs`, `nvme_orphan_grace_secs`, `nvme_stuck_secs` | disconnected, or the VM paused on a split brain ([Fenced volumes](../storage/fenced-volumes.md)) |
 | abe export ports | 23000-23999 | `ABE_EXPORT_PORTS` (`bootstrap/firewall.rs`) | must match abe's range |
 
 ## DHCP and DNS
@@ -130,14 +134,16 @@ themselves are in [Configuration](configuration.md).
 
 On a small cluster, usually in this order:
 
-1. **Host memory.** With `mem_overcommit = 1.0` and 4 GiB reserved, a 64
-   GiB box takes seven 8 GiB VMs.
-2. **The abe pool's 85% and 80% fill**, and with `abe_overcommit = 1.0` the
+1. **Host CPU threads.** With `cpu_overcommit = 1.0` (the default since
+   0.26) and 2 reserved, a box with 8 threads takes three 2-vCPU VMs.
+2. **Host memory.** With `mem_overcommit = 1.0` and bootstrap's reserve
+   (9984 MiB on a 64 GiB box), a 64 GiB box takes six 8 GiB VMs.
+3. **The abe pool's 85% and 80% fill**, and with `abe_overcommit = 1.0` the
    sum of volume sizes: thin volumes count at their full size.
-3. **253 VMs from one pool** when discovery is on and one leader allocates
+4. **253 VMs from one pool** when discovery is on and one leader allocates
    every address ([Addresses](../network/addresses-and-dhcp.md#how-a-vm-gets-its-address)).
-4. **64 pending enrolments**, only if something floods the endpoint.
-5. **254 boxes** is far off for most sites.
+5. **64 pending enrolments**, only if something floods the endpoint.
+6. **254 boxes** is far off for most sites.
 
 ## What xdebbie does not do yet
 

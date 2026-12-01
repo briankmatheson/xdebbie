@@ -129,7 +129,7 @@ box0.example.org  default    true     0/36       0/60             400           
 column is filled from the start: xdebbied picks the address when you create
 the VM, and its own DHCP responder hands it out.
 
-The VM reaches the internet through the box, which masquerades its
+The VM reaches the Internet through the box, which masquerades its
 traffic. Hosts on your LAN cannot open connections to it.
 
 ## If it goes wrong

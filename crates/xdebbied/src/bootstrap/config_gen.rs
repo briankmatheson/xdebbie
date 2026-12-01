@@ -663,8 +663,8 @@ fn peers_block() -> Block {
         array: true,
         commented: true,
         intro: comments(
-            "One [[mesh.peers]] per other box. Enrolment and `xdctl mesh peer`\n\
-             add them through the API (mesh.json), so this file rarely lists any.",
+            "One [[mesh.peers]] per other box. `xdctl mesh peer add` adds them\n\
+             through the API (mesh.json), so this file rarely lists any.",
         ),
         lines: vec![
             live("box", "1", ""),

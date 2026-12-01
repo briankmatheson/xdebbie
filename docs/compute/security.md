@@ -84,7 +84,7 @@ kept in `state.json` and in each VM's seed image. Restrict both.
 - Between boxes, VM traffic rides Geneve inside WireGuard, so it is
   encrypted, and Geneve arriving anywhere but the WireGuard link is
   dropped.
-- VMs reach the internet through their host and each other across the
+- VMs reach the Internet through their host and each other across the
   mesh. LAN hosts cannot open connections to VMs, even with a route;
   `mesh_routed` opens them to the WireGuard underlay only.
 - Discovery messages are signed with a key derived from the token; unsigned

@@ -12,13 +12,24 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   and bootstrap writes 1.0 (was 2.0), so a host schedules as many vCPUs as
   it has CPU threads, less `reserved_cpus`. Hosts that set it keep their
   value; change `[[hosts]] cpu_overcommit` to move an existing box.
+- `xdctl host add --cpu-overcommit` defaults to 1.0 too (was 4.0, missed
+  by the change above).
+- Docs checked against the code before the release: the 1.0 CPU default
+  in scheduling, limits and the API example; `bootstrap --force` on the
+  CA box makes a new API token (now said in `xdebbied bootstrap --help`,
+  Boxes and the xdebbied reference); which top-level keys it does not
+  carry over (also `ca_*`, `nvme_*`, `abe_port_*`); NVMe controller loss
+  is 600 s, not for ever, since 0.25; `max_vms_per_box`, address shares
+  and the NVMe backoff and watch in Limits; `fenced.json` and the AppArmor
+  files in Files and ports; two scheduler reasons in Troubleshooting.
 
 ### Fixed
 - The package ships `/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie`
   (a conffile): qemu may read seed ISOs, LVM thin LVs and ABE NVMe/TCP
   namespaces. simplyaviary's first VM with an ABE root disk could not
   start: AppArmor denied the seed ISO and the namespace's sysfs, and the
-  box had no local rules at all.
+  box had no local rules at all. `scripts/verify-package.sh` checks the file
+  ships as a conffile.
 - Bootstrap opens abe's ports on the underlay: the API port (from the box's
   own `[[hosts]]` `abe` URL) and the export range (`abe_port_min`..
   `abe_port_max`) on `wg-flock`, from the underlay network, to that

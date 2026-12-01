@@ -31,7 +31,7 @@ see another box's, ask that box's `GET /v1/network` directly.
 |---|---|
 | `xdctl host ls` | List hosts. Aliases: `list`, `show`, `get`. |
 | `xdctl host describe NAME` | One host's full record (JSON). |
-| `xdctl host add NAME --uri URI [options]` | Register or update a host by hand. Options and defaults: `--failure-domain default`, `--pool default`, `--bridge br0`, `--no-control-plane`, `--cpu-overcommit 4`, `--abe URL`, `--reserved-memory-mib 4096`, `--reserved-cpus 2`, `--label KEY=VALUE` (repeatable). Joined boxes register themselves; you rarely need this. |
+| `xdctl host add NAME --uri URI [options]` | Register or update a host by hand. Options and defaults: `--failure-domain default`, `--pool default`, `--bridge br0`, `--no-control-plane`, `--cpu-overcommit 1`, `--abe URL`, `--reserved-memory-mib 4096`, `--reserved-cpus 2`, `--label KEY=VALUE` (repeatable). Joined boxes register themselves; you rarely need this. |
 | `xdctl host rm NAME` | Remove a host. Refused while VMs remain on it. |
 | `xdctl host cordon NAME` | No new VMs on the host. |
 | `xdctl host uncordon NAME` | Accept new VMs again. |

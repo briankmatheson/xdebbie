@@ -68,13 +68,15 @@ allocatable = (physical - reserved) × overcommit
 
 | Key | Daemon default | Bootstrap writes |
 |---|---|---|
-| `cpu_overcommit` | 4.0 | 2.0 |
+| `cpu_overcommit` | 1.0 | 1.0 |
 | `mem_overcommit` | 1.0 | 1.0 |
 | `reserved_cpus` | 2 | 2 |
 | `reserved_memory_mib` | 4096 | the larger of 2048 and 15% of the box's memory, rounded up to 256 |
 
-A box with 16 threads and 64 GiB, as bootstrap sets it up, takes 28 vCPUs
-and about 54 GiB of VMs (64 GiB less 9984 MiB).
+A box with 16 threads and 64 GiB, as bootstrap sets it up, takes 14 vCPUs
+(16 threads less 2, no overcommit) and about 54 GiB of VMs (64 GiB less
+9984 MiB). Before 0.26 the default was 4.0 and bootstrap wrote 2.0; a
+box keeps the value in its file until you change it.
 
 Keep `mem_overcommit` at 1.0. Above it, VMs can be promised more memory
 than the box has, and when they use it the kernel's OOM killer kills whole
