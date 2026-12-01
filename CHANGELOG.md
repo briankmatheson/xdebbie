@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.26.0] - 2026-12-01
+
 ### Added
 - `volumes_token_file`: a token that opens the volume API (`GET`/`POST
   /v1/volumes`, `GET`/`DELETE /v1/volumes/{id}`, `POST
