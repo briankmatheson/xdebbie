@@ -75,7 +75,10 @@ steps:
     commands:
       - cargo fmt --check
       - cargo clippy -p xdebbie-core -p xdebbied --all-targets -- -D warnings
-      - cargo test -p xdebbie-core -p xdebbied
+      # One rustc at a time for the tests: compiling xdebbied's lib and its
+      # test harness side by side passed the 2048MiB cap (exit 137, build
+      # #204, 2026-11-30, the #79 merge). Clippy above still runs two.
+      - cargo test -j 1 -p xdebbie-core -p xdebbied
 
   - name: package
     image: registry.mesh.bmath.nyc/xdebbie-builder:2
