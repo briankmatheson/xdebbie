@@ -777,7 +777,11 @@ fn hosts_block(
          from creation to deletion, running or not:\n\
          \x20 allocatable = (physical - reserved) x overcommit",
     ));
-    lines.push(live("cpu_overcommit", "2.0", "vCPUs per CPU thread"));
+    lines.push(live(
+        "cpu_overcommit",
+        "1.0",
+        "vCPUs per CPU thread (1.0: no overcommit)",
+    ));
     lines.push(live("reserved_cpus", "2", ""));
     lines.extend(comments(
         "WARNING: keep mem_overcommit at 1.0. Above it, VMs can be promised\n\
@@ -2039,7 +2043,6 @@ cpu_overcommit = 4.0
         for (line, default) in [
             ("enable_discovery = true", "false"),
             ("failure_domain = \"box5\"", "\"default\""),
-            ("cpu_overcommit = 1.0", "2.0"),
             ("reserved_memory_mib = 2048", "2560"),
             ("volume_group = \"abe\"", "unset"),
             ("abe = \"https://10.22.5.1:2\"", "unset"),

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+- No CPU overcommit by default: `cpu_overcommit` defaults to 1.0 (was 4.0)
+  and bootstrap writes 1.0 (was 2.0), so a host schedules as many vCPUs as
+  it has CPU threads, less `reserved_cpus`. Hosts that set it keep their
+  value; change `[[hosts]] cpu_overcommit` to move an existing box.
+
 ### Fixed
 - Bootstrap opens abe's ports on the underlay: the API port (from the box's
   own `[[hosts]]` `abe` URL) and the export range (`abe_port_min`..
