@@ -124,8 +124,11 @@ fn default_pool() -> String {
 fn default_bridge() -> String {
     "br0".into()
 }
+/// vCPUs per CPU thread when a host does not say: no overcommit (a box's
+/// VMs get the CPUs it has, less reserved_cpus). docs/reference/configuration.md,
+/// "[[hosts]]".
 fn default_cpu_ratio() -> f64 {
-    4.0
+    1.0
 }
 fn default_reserved_mem() -> u64 {
     4096

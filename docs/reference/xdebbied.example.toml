@@ -256,7 +256,7 @@ bridge = "virbr-xdebbie"            # the bridge VMs attach to
 # Capacity (docs/compute/scheduling.md). A VM counts against its host
 # from creation to deletion, running or not:
 #   allocatable = (physical - reserved) x overcommit
-cpu_overcommit = 1.0                # vCPUs per CPU thread
+cpu_overcommit = 1.0                # vCPUs per CPU thread (1.0: no overcommit)
 reserved_cpus = 2
 # WARNING: keep mem_overcommit at 1.0. Above it, VMs can be promised
 # more memory than the box has; when they use it the kernel's OOM

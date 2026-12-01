@@ -208,7 +208,7 @@ is how the API spells it.
 | `storage_pool` | string | `"default"` | `"xdebbie"` | libvirt storage pool for VM disks and seeds. |
 | `bridge` | string | `"br0"` | `"virbr-xdebbie"` | Bridge VMs attach to. |
 | `storage_bridge` | string | unset | not written | Second, isolated bridge for storage traffic (`virbr-abe`). Needs `[network] storage_cidr`. |
-| `cpu_overcommit` | float | `4.0` | `2.0` | vCPUs per physical CPU thread. |
+| `cpu_overcommit` | float | `1.0` | `1.0` | vCPUs per physical CPU thread (no overcommit; before 0.26 the default was 4.0 and bootstrap wrote 2.0). |
 | `mem_overcommit` | float | `1.0` | `1.0` | Memory overcommit ratio. Keep it at `1.0`: above it, VMs can be promised more memory than the box has, and when they use it the kernel's OOM killer kills whole VMs (xdebbie issue #64). |
 | `reserved_cpus` | integer | `2` | `2` | CPUs held back for the host. |
 | `reserved_memory_mib` | integer | `4096` | the larger of 2048 and 15% of the box's memory, rounded up to 256 (2560 on 16 GiB, 9984 on 64 GiB) | Memory held back for the host's kernel, libvirt, xdebbied, abe and page cache, MiB. Raise it if the box runs anything else. |
@@ -271,7 +271,7 @@ failure_domain = "default"
 control_plane_eligible = true
 storage_pool = "xdebbie"
 bridge = "virbr-xdebbie"
-cpu_overcommit = 2.0
+cpu_overcommit = 1.0
 reserved_cpus = 2
 mem_overcommit = 1.0
 reserved_memory_mib = 9984
