@@ -252,6 +252,9 @@ pub enum Authn {
     /// The dry-run-only token (the aviary page's Add node): `POST
     /// /v1/schedule` and nothing else. It creates nothing.
     Schedule,
+    /// The volumes-only token (a CSI driver such as abe-csi): the volume
+    /// API and `GET /v1/qos`, see [`volumes_may`].
+    Volumes,
     /// An xdj client's certificate: [`client_may`] routes only.
     Client(crate::tls::PeerIdentity),
     /// Only allowed on the public enrolment routes.
@@ -300,6 +303,30 @@ fn settings_may(method: &axum::http::Method, path: &str) -> bool {
     )
 }
 
+/// What the volumes token opens (path without `/v1`): every volume call a
+/// CSI driver makes, and nothing about VMs, hosts, tokens or settings.
+/// `GET/POST /volumes`, `GET/DELETE /volumes/{id}`, `POST
+/// /volumes/{id}/{attach,detach,grow}`, `GET /qos`.
+fn volumes_may(method: &axum::http::Method, path: &str) -> bool {
+    use axum::http::Method;
+    let p = path.trim_end_matches('/');
+    if p == "/qos" {
+        return method == Method::GET;
+    }
+    if p == "/volumes" {
+        return method == Method::GET || method == Method::POST;
+    }
+    let Some(rest) = p.strip_prefix("/volumes/") else {
+        return false;
+    };
+    match rest.split_once('/') {
+        None => !rest.is_empty() && (method == Method::GET || method == Method::DELETE),
+        Some((id, verb)) => {
+            method == Method::POST && !id.is_empty() && matches!(verb, "attach" | "detach" | "grow")
+        }
+    }
+}
+
 /// What the enroll-only token opens: the list, one enrolment, approve, deny.
 fn enroll_may(method: &axum::http::Method, path: &str) -> bool {
     let p = path.trim_end_matches('/');
@@ -341,6 +368,7 @@ pub async fn authenticate(
         (Some(t), Some(p), _) if t.accepts_settings(&p) => Authn::Settings,
         (Some(t), Some(p), _) if t.accepts_enroll(&p) => Authn::Enroll,
         (Some(t), Some(p), _) if t.accepts_schedule(&p) => Authn::Schedule,
+        (Some(t), Some(p), _) if t.accepts_volumes(&p) => Authn::Volumes,
         (Some(_), _, Some(id)) if id.client => Authn::Client(id),
         (Some(_), _, Some(id)) => Authn::Cert(id),
         _ => Authn::Anonymous,
@@ -361,6 +389,13 @@ pub async fn authenticate(
         return ApiErr(
             StatusCode::FORBIDDEN,
             "the schedule token opens the POST /v1/schedule dry run only".into(),
+        )
+        .into_response();
+    }
+    if authn == Authn::Volumes && !volumes_may(req.method(), path) {
+        return ApiErr(
+            StatusCode::FORBIDDEN,
+            "the volumes token opens /v1/volumes and GET /v1/qos only".into(),
         )
         .into_response();
     }
@@ -1973,6 +2008,128 @@ mod tests {
             501
         );
         assert_eq!(get("/v1/vms", Some("secret")).await.unwrap().status(), 200);
+    }
+
+    #[test]
+    fn volumes_token_opens_the_volume_api_and_qos_only() {
+        use axum::http::Method;
+        for (m, p) in [
+            (Method::GET, "/volumes"),
+            (Method::GET, "/volumes/"),
+            (Method::POST, "/volumes"),
+            (Method::GET, "/volumes/abc"),
+            (Method::DELETE, "/volumes/abc"),
+            (Method::POST, "/volumes/abc/attach"),
+            (Method::POST, "/volumes/abc/detach"),
+            (Method::POST, "/volumes/abc/grow"),
+            (Method::GET, "/qos"),
+        ] {
+            assert!(volumes_may(&m, p), "{m} {p} should be open");
+        }
+        for (m, p) in [
+            (Method::DELETE, "/volumes"),
+            (Method::PUT, "/volumes/abc"),
+            (Method::GET, "/volumes/abc/attach"),
+            (Method::POST, "/volumes/abc/shrink"),
+            (Method::POST, "/volumes//detach"),
+            (Method::POST, "/volumes/a/b/detach"),
+            (Method::POST, "/qos"),
+            (Method::GET, "/vms"),
+            (Method::DELETE, "/vms/abc"),
+            (Method::GET, "/hosts"),
+            (Method::GET, "/settings"),
+            (Method::GET, "/token"),
+            (Method::POST, "/token/rotate"),
+            (Method::GET, "/fenced"),
+            (Method::POST, "/agent/attach-volume"),
+            (Method::GET, "/volumesx"),
+        ] {
+            assert!(!volumes_may(&m, p), "{m} {p} should be closed");
+        }
+    }
+
+    #[tokio::test]
+    async fn volumes_token_reaches_volumes_and_qos_and_nothing_else() {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = Arc::new(
+            Tokens::in_memory(TokenSet {
+                current: "secret".into(),
+                previous: None,
+            })
+            .with_volumes_token(Some("disks".into())),
+        );
+        let url = spawn_with(
+            Leadership::standalone("box", "http://box:23443"),
+            Store::open(dir.path().join("s.json")).unwrap(),
+            tokens,
+        )
+        .await;
+        let c = reqwest::Client::new();
+        let call = |m: reqwest::Method, p: &str, t: &str| {
+            c.request(m, format!("{url}{p}")).bearer_auth(t).send()
+        };
+        use reqwest::Method;
+        // Past auth: an empty store lists nothing and has no volume "nope"
+        // (deleting what is gone is 204, so a retried DeleteVolume succeeds).
+        assert_eq!(
+            call(Method::GET, "/v1/volumes", "disks")
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            call(Method::GET, "/v1/qos", "disks")
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        for (m, p, want) in [
+            (Method::GET, "/v1/volumes/nope", 404),
+            (Method::DELETE, "/v1/volumes/nope", 204),
+            (Method::POST, "/v1/volumes/nope/detach", 404),
+        ] {
+            let r = call(m.clone(), p, "disks").await.unwrap();
+            assert_eq!(r.status(), want, "{m} {p}");
+        }
+        // Everything else is closed to it, reads included.
+        for (m, p) in [
+            (Method::GET, "/v1/vms"),
+            (Method::DELETE, "/v1/vms/x"),
+            (Method::GET, "/v1/hosts"),
+            (Method::GET, "/v1/settings"),
+            (Method::GET, "/v1/token"),
+            (Method::POST, "/v1/token/rotate"),
+            (Method::POST, "/v1/schedule"),
+        ] {
+            let r = call(m.clone(), p, "disks").await.unwrap();
+            assert_eq!(r.status(), 403, "{m} {p}");
+            assert!(r.text().await.unwrap().contains("volumes token"), "{m} {p}");
+        }
+        // The cluster token still opens everything; no token is 401.
+        assert_eq!(
+            call(Method::GET, "/v1/vms", "secret")
+                .await
+                .unwrap()
+                .status(),
+            200
+        );
+        assert_eq!(
+            c.get(format!("{url}/v1/volumes"))
+                .send()
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
+        assert_eq!(
+            call(Method::GET, "/v1/volumes", "wrong")
+                .await
+                .unwrap()
+                .status(),
+            401
+        );
     }
 
     #[tokio::test]

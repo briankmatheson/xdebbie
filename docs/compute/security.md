@@ -51,11 +51,34 @@ certificate can be renewed ([Backups](../storage/backups.md)).
 | the `settings_token_file` token | `/v1/settings` only |
 | the `enroll_token_file` token | listing, reading, approving and denying enrolments only (it sees client requests only) |
 | the `schedule_token_file` token | `POST /v1/schedule` only |
+| the `volumes_token_file` token | the volume API (`/v1/volumes`, `/v1/volumes/ID`, `POST /v1/volumes/ID/attach`, `/detach`, `/grow`) and `GET /v1/qos` only |
 | nothing | `GET /healthz`, `GET /v1/version`, `GET /v1/ca`, `GET /v1/cert`, `POST /v1/enroll`, `GET /v1/enroll/ID`, `GET /v1/client-config`, `GET /v1/client-config/xdj` |
 
 A narrow token used anywhere else gets 403; no credential gets 401.
 Without `token_file` the API has no authentication at all: lab use only.
 Bootstrap always writes one.
+
+### A volumes token for a CSI driver
+
+abe-csi creates, attaches, grows and deletes volumes, and reads the IOPS
+ceilings at `GET /v1/qos`. Give it the volumes token, not the cluster
+token: then a leaked driver Secret can touch volumes, but not VMs, hosts,
+tokens or settings. It can still attach any volume to any VM and delete
+any detached volume, so keep the Secret as tight as the data on them.
+
+Make one token and put the same file on every box (any box answers and
+forwards to the leader; a box without the file answers 401):
+
+```sh
+sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/xdebbie/volumes-token'
+# copy that file to /etc/xdebbie/volumes-token on every other box, root:root 0400
+```
+
+Then set `volumes_token_file = "/etc/xdebbie/volumes-token"` in
+`xdebbied.toml` on each box and restart xdebbied. `xdebbied bootstrap`
+keeps the key and sets the file to root:root 0400. The token is not
+rotated with the cluster token: to change it, write a new file on every
+box, restart, and update the driver's Secret.
 
 The token is 32 random bytes, shared by every box, so treat every box as
 holding it. `xdctl --insecure` (or `XDEBBIE_INSECURE=1`) skips certificate
