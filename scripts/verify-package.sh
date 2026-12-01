@@ -20,6 +20,7 @@ for s in postinst prerm postrm; do
 done
 for f in usr/bin/xdebbied usr/bin/xdctl usr/lib/systemd/system/xdebbied.service \
          etc/modules-load.d/xdebbie-mesh.conf etc/apparmor.d/local/wg \
+         etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie \
          usr/share/doc/xdebbied/copyright usr/share/doc/xdebbied/README.md \
          usr/share/doc/xdebbied/BOOTSTRAP.md usr/share/doc/xdebbied/mesh.md \
          usr/share/doc/xdebbied/network.md usr/share/doc/xdebbied/troubleshooting.md \
@@ -27,6 +28,6 @@ for f in usr/bin/xdebbied usr/bin/xdctl usr/lib/systemd/system/xdebbied.service 
   check "ships /$f" '[ -e "$work/root/$f" ]'
 done
 check "no docs outside /usr/share/doc/xdebbied" '[ ! -e "$work/root/usr/share/doc/xdebbie" ]'
-check "conffiles listed" 'grep -qx /etc/apparmor.d/local/wg "$work/ctl/conffiles" && grep -qx /etc/modules-load.d/xdebbie-mesh.conf "$work/ctl/conffiles"'
+check "conffiles listed" 'grep -qx /etc/apparmor.d/local/wg "$work/ctl/conffiles" && grep -qx /etc/modules-load.d/xdebbie-mesh.conf "$work/ctl/conffiles" && grep -qx /etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie "$work/ctl/conffiles"'
 check "xdctl runs" '"$work/root/usr/bin/xdctl" --version >/dev/null'
 exit $fail

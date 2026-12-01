@@ -11,9 +11,9 @@ use xdebbie_core::{Host, PlacementPolicy};
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub struct Config {
-    /// API listen address. Omit (or set to 0.0.0.0:23443) to auto-detect the
-    /// IP of the interface that holds the default route. Explicit value always
-    /// wins.
+    /// API listen address. Omit it to listen on the IP of the interface
+    /// that holds the default route, port 23443. An explicit value always
+    /// wins: `0.0.0.0:23443` listens on every address.
     #[serde(default)]
     pub listen: Option<SocketAddr>,
     /// URL peers and clients use to reach this box's API, e.g.

@@ -40,7 +40,7 @@ use clap::{Parser, Subcommand};
 use tracing::info;
 
 #[derive(Parser)]
-#[command(version, about = "XDebbie8s VM orchestrator daemon")]
+#[command(version, about = "XDebbie VM orchestrator daemon")]
 struct Cli {
     #[arg(
         short,
@@ -65,11 +65,13 @@ enum Cmd {
         #[arg(long)]
         mesh_only: bool,
     },
-    /// Check that every configured host is reachable over libvirt+ssh.
+    /// Check that every configured host is reachable over libvirt.
     Check,
     /// Bootstrap xdebbied: install deps, create resources, generate config & token.
     Bootstrap {
-        /// Overwrite existing config and token files
+        /// Regenerate the config (the old one is backed up and your settings
+        /// carried over). On the CA box also a new API token and certificate;
+        /// on a joined box a new enrolment
         #[arg(long)]
         force: bool,
         /// Libvirt URI to use

@@ -47,7 +47,7 @@ no `xdebbie_env` only turn that part off. See [Boxes](../compute/boxes.md#what-b
 | `--ca-fingerprint sha256:HEX` | | The CA fingerprint you expect (from `xdctl ca` on the cluster). Without it you are asked to confirm. Needs `--join`. |
 | `--standalone` | | Start a new cluster without listening for one. Conflicts with `--join`. |
 | `--discover-secs SECS` | `20` | Without `--join` or `--standalone`: how long to listen for a running cluster. `0` does not listen. |
-| `--force` | | Regenerate the configuration, backing the old one up. Your settings are carried over (see [Configuration](configuration.md)). With `--join`, start a new enrolment with a new key. |
+| `--force` | | Regenerate the configuration, backing the old one up. Your settings are carried over (see [Configuration](configuration.md)). On the CA box it also reissues the box's certificate and makes a new API token (the old one kept as `token.bak-TIMESTAMP`). On a joined box, or with `--join`, start a new enrolment with a new key. |
 | `--box N` | assigned | Mesh box id to ask for, 0-253. The CA box assigns one at approval; with `--join` this is only a wish. |
 | `--subnet CIDR` | `10.23.0.0/16` | The overlay subnet. Box N's bridge is `.N.1` of it (`10.23.N.1` by default). |
 | `--network NAME` | `xdebbie` | libvirt network to create. |

@@ -400,7 +400,8 @@ enum HostCmd {
         bridge: String,
         #[arg(long)]
         no_control_plane: bool,
-        #[arg(long, default_value_t = 4.0)]
+        /// vCPUs per CPU thread; 1.0 is no overcommit, as the daemon's default.
+        #[arg(long, default_value_t = 1.0)]
         cpu_overcommit: f64,
         /// ABE API on this host (e.g. https://10.22.0.1:2) for `--storage abe` VMs.
         #[arg(long)]

@@ -38,9 +38,12 @@ Rules that apply to the whole file:
   default gets one line above it: `# kept from the previous file (default:
   X)`. A key a kept table does not set stays commented out. `[mesh] box` is
   the cluster's, and `ca_url` is the new one when you join again. The other
-  top-level keys (`listen`, `state_file`, `token_file`, the tools) come from
-  the new template; `bootstrap` logs each one whose old value
-  differed. The old file is kept as `xdebbied.toml.bak-TIMESTAMP`.
+  top-level keys come from the new template: `listen`, `state_file`,
+  `token_file`, `ca_file`, `ca_key`, `peer_ca_dir`, the tools, and the
+  `nvme_*` and `abe_port_*` keys. `bootstrap` logs a warning, `not carried
+  over from the previous config`, for each one whose old value differed;
+  set it again by hand from the backup. The old file is kept as
+  `xdebbied.toml.bak-TIMESTAMP`.
 
 ## Top-level keys
 
@@ -108,8 +111,8 @@ See [Addresses and DHCP](../network/addresses-and-dhcp.md).
 | `box_share_prefix` | integer | `24` | Size of each box's address share, the same block in `cidr` and `storage_cidr`, stacked by the leader (`specs/abe-storage-addr.md`). Between `cidr`'s prefix and 30. |
 | `dhcp` | boolean | `true` | Run the DHCP responder. `false` allocates addresses only. |
 | `bridge` | string | the mesh bridge, else the first host's bridge | Bridge the responder listens on. |
-| `lease_secs` | integer | `86400` | Lease time offered. Renewals are no-ops, so long is fine. |
-| `domain` | string | unset | Domain name (option 15). |
+| `lease_secs` | integer | `86400` | Lease time offered, at least 60. Renewals are no-ops, so long is fine. |
+| `domain` | string | unset | Domain name (option 15), 1-253 characters. |
 | `ntp` | array of IPv4 | `[]` | NTP servers (option 42), offered when not empty. |
 | `leader_only` | boolean | `false` | Answer DHCP only while this box is the elected leader. |
 
@@ -190,7 +193,7 @@ What this box tells its xdj clients. Served publicly at
 | Key | Type | Default | Description |
 |---|---|---|---|
 | `zone` | string | required | A DNS zone, for example `mesh.example.org`. |
-| `server` | IPv4 | required | The resolver for names in `zone`. |
+| `server` | IP address | required | The resolver for names in `zone`. IPv4 or IPv6. |
 
 ## `[[hosts]]`
 
@@ -204,19 +207,19 @@ is how the API spells it.
 | `uri` | string | required | `qemu:///system` | libvirt connection URI. |
 | `failure_domain` | string | `"default"` | `"default"` | Rack, PDU or room. Cluster API spreads control planes across these, and `--failure-domain` keeps a VM in one. Give each box its own unless two share power or a switch. |
 | `control_plane_eligible` | boolean | `true` | `true` | May run control-plane VMs. |
-| `labels` | table of strings | `{}` | not written | Matched by a VM's `placement.requiredLabels`. |
+| `labels` | table of strings | `{}` | commented-out example | Matched by a VM's `placement.requiredLabels`. |
 | `storage_pool` | string | `"default"` | `"xdebbie"` | libvirt storage pool for VM disks and seeds. |
 | `bridge` | string | `"br0"` | `"virbr-xdebbie"` | Bridge VMs attach to. |
-| `storage_bridge` | string | unset | not written | Second, isolated bridge for storage traffic (`virbr-abe`). Needs `[network] storage_cidr`. |
+| `storage_bridge` | string | unset | commented-out example | Second, isolated bridge for storage traffic (`virbr-abe`). Needs `[network] storage_cidr`. |
 | `cpu_overcommit` | float | `1.0` | `1.0` | vCPUs per physical CPU thread (no overcommit; before 0.26 the default was 4.0 and bootstrap wrote 2.0). |
 | `mem_overcommit` | float | `1.0` | `1.0` | Memory overcommit ratio. Keep it at `1.0`: above it, VMs can be promised more memory than the box has, and when they use it the kernel's OOM killer kills whole VMs (xdebbie issue #64). |
 | `reserved_cpus` | integer | `2` | `2` | CPUs held back for the host. |
 | `reserved_memory_mib` | integer | `4096` | the larger of 2048 and 15% of the box's memory, rounded up to 256 (2560 on 16 GiB, 9984 on 64 GiB) | Memory held back for the host's kernel, libvirt, xdebbied, abe and page cache, MiB. Raise it if the box runs anything else. |
-| `abe` | URL | unset | not written | This host's ABE API, for example `https://10.22.0.1:2`. Needed for `storage = abe` VMs. |
-| `abe_overcommit` | float | `1.0` | not written | Thin pools: promised bytes may reach pool size times this. |
-| `abe_max_data_percent` | float | `85.0` | not written | Refuse new ABE volumes above this pool data fill. |
-| `abe_max_metadata_percent` | float | `80.0` | not written | The same for thin metadata. |
-| `cordoned` | boolean | `false` | not written | No new VMs. Usually set with `xdctl host cordon`. |
+| `abe` | URL | unset | commented-out example | This host's ABE API, for example `https://10.22.0.1:2`. Needed for `storage = abe` VMs. |
+| `abe_overcommit` | float | `1.0` | commented out | Thin pools: promised bytes may reach pool size times this. |
+| `abe_max_data_percent` | float | `85.0` | commented out | Refuse new ABE volumes at or above this pool data fill. |
+| `abe_max_metadata_percent` | float | `80.0` | commented out | The same for thin metadata. |
+| `cordoned` | boolean | `false` | commented out | No new VMs. Usually set with `xdctl host cordon`. |
 | `agent` | URL | unset | not written | API URL of the xdebbied on that host. Set by that daemon when it registers; do not set it by hand. |
 | `unusable` | string | unset | not written | Why no box may drive this record. Set by a follower's mirror on another box's record that says `qemu:///system` with no agent ([Which box may drive a host](../compute/leader.md#which-box-may-drive-a-host)); cleared when that box registers. Do not set it by hand. |
 
@@ -258,6 +261,7 @@ allow_plain_underlay = false
 mtu = "auto"
 fdb = "derived"
 firewall = true
+fence = "log"
 
 [mesh.wireguard]
 listen_port = 51820

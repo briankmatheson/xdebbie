@@ -154,7 +154,7 @@ Host body:
 ```json
 {"name": "box1", "uri": "qemu+tls://10.23.1.1/system", "failureDomain": "fd-1",
  "controlPlaneEligible": true, "labels": {"disk": "nvme"}, "storagePool": "default",
- "bridge": "virbr-xdebbie", "cpuOvercommit": 4.0, "memOvercommit": 1.0,
+ "bridge": "virbr-xdebbie", "cpuOvercommit": 1.0, "memOvercommit": 1.0,
  "reservedMemoryMib": 4096, "reservedCpus": 2,
  "abe": "https://10.22.1.1:2", "abeOvercommit": 1.0,
  "abeMaxDataPercent": 85.0, "abeMaxMetadataPercent": 80.0}

@@ -177,7 +177,10 @@ comments, and a kept value that differs from the new default says so in
 the line above it. The list of what is carried is in
 [Configuration](../reference/configuration.md); bootstrap logs any other
 old value it did not keep. On the CA box, `--force`
-reissues the box's certificate but keeps the CA. A config that exists but
+reissues the box's certificate but keeps the CA, and it also makes a new
+API token: the old one is kept as `token.bak-TIMESTAMP`, and every client
+of the old one (`xdebbie_env` users, abe-csi, capx) needs the new one. A
+joined box re-joins its `ca_url` with a new key and waits for approval. A config that exists but
 does not parse is never replaced without `--force`. The certificate lists
 the box's IPv4 addresses when it is made; after an address change,
 `--force` reissues it.

@@ -136,7 +136,7 @@ answers for itself; nothing is forwarded.
 
 ## A cloud server as a client
 
-For a hub that cannot be reached from the internet on UDP (a home line, for
+For a hub that cannot be reached from the Internet on UDP (a home line, for
 instance), turn it round: the server listens, and the hub dials it. The
 Terraform in [`examples/do-mesh-client`](../../examples/do-mesh-client)
 builds one on DigitalOcean.

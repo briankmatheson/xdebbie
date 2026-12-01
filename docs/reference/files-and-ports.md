@@ -23,6 +23,7 @@ installs.
 | `/var/lib/xdebbie/client-config.json` | root | What xdj clients are told, from `PUT /v1/client-config`. |
 | `/var/lib/xdebbie/dns-reserved.json` | root | Last good set of DNS-reserved addresses. |
 | `/var/lib/xdebbie/enroll.json` | root | Enrolment requests (CA box). |
+| `/var/lib/xdebbie/fenced.json` | root | abe volumes this box has given up on, kept across restarts until a retry is approved ([Fenced volumes](../storage/fenced-volumes.md)). |
 | `/var/lib/xdebbie/join.json` | root | A pending `bootstrap --join`. |
 | `/var/lib/xdebbie/wg.key` | root 0600 | This box's WireGuard private key. Kept when the mesh is torn down. |
 | `/var/lib/xdebbie/mesh.nft` | root | The mesh's nftables table as last loaded. |
@@ -31,7 +32,8 @@ installs.
 | `/etc/sysctl.d/90-xdebbie-forward.conf` | root | Turns on IPv4 forwarding. |
 | `/etc/modules-load.d/xdebbie-mesh.conf` | root | Loads `geneve` and `wireguard` at boot. |
 | `/etc/apparmor.d/local/wg` | root | Lets `wg` read `/var/lib/xdebbie/wg.key`. |
-| `/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie` | root | Conffile: lets qemu read seed ISOs (default pool path), LVM thin LVs (`/dev/dm-*`) and ABE NVMe/TCP namespaces. Your own rules go in `local/abstractions/libvirt-qemu`. |
+| `/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie` | root | Conffile: lets qemu open seed ISOs (read-only, default pool path), LVM thin LVs (`/dev/dm-*`) and ABE NVMe/TCP namespaces. Your own rules go in `local/abstractions/libvirt-qemu`. |
+| `/etc/apparmor.d/local/usr.lib.libvirt.virt-aa-helper` | root | The package's postinst adds one line to it: libvirt may read `/var/lib/libvirt/images/*.qcow2` backing images. |
 | `/usr/lib/systemd/system/xdebbied.service` | root | The service. |
 
 The `/var/lib/xdebbie/*.json` files sit beside `state_file`; change
@@ -103,6 +105,7 @@ scripts/verify-package.sh   # control fields, maintainer scripts, files
 | `/usr/lib/systemd/system/xdebbied.service` | the unit |
 | `/etc/modules-load.d/xdebbie-mesh.conf` | loads `geneve` and `wireguard` at boot (conffile) |
 | `/etc/apparmor.d/local/wg` | lets `wg` read `/var/lib/xdebbie/wg.key` (conffile) |
+| `/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie` | lets qemu open seed ISOs, LVM thin LVs and ABE namespaces (conffile) |
 | `/usr/share/doc/xdebbied/` | `README.md`, `BOOTSTRAP.md` (from `docs/compute/boxes.md`), `mesh.md` (`docs/network/mesh.md`), `network.md` (`docs/network/addresses-and-dhcp.md`), `troubleshooting.md`, `configuration.md` (both from `docs/reference/`), `copyright` |
 
 Depends: libvirt-daemon-system, libvirt-clients, qemu-kvm, qemu-utils,
