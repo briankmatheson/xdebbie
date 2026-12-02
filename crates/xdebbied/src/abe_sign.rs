@@ -82,6 +82,8 @@ pub struct Signer {
     /// To the leader (the cluster CA as roots).
     http: reqwest::Client,
     tokens: Option<Arc<Tokens>>,
+    /// `abe_sign_timeout_secs`: how long to wait for the leader to sign.
+    timeout: Duration,
 }
 
 impl Signer {
@@ -93,6 +95,7 @@ impl Signer {
         leadership: Leadership,
         http: reqwest::Client,
         tokens: Option<Arc<Tokens>>,
+        timeout: Duration,
     ) -> Result<Self> {
         let cert_pem = std::fs::read_to_string(cert).with_context(|| cert.display().to_string())?;
         let pem = std::fs::read(key).with_context(|| key.display().to_string())?;
@@ -108,6 +111,7 @@ impl Signer {
             leadership,
             http,
             tokens,
+            timeout,
         })
     }
 
@@ -120,6 +124,7 @@ impl Signer {
             leadership,
             http: reqwest::Client::new(),
             tokens: None,
+            timeout: Duration::from_secs(3),
         }
     }
 
@@ -173,7 +178,9 @@ impl Signer {
             r = r.bearer_auth(t.get().await.current);
         }
         let resp = r
-            .timeout(Duration::from_secs(10))
+            // Every abe call waits on this: a leader that does not answer
+            // soon costs an unsigned request, not a stall.
+            .timeout(self.timeout)
             .send()
             .await
             .with_context(|| format!("POST {url}"))?;
@@ -191,16 +198,33 @@ impl Signer {
 }
 
 /// The headers for one request to abe: none when this box has no signer
-/// (no key: abe must be `ABE_LEADER=none`) or nobody leads right now.
-pub async fn headers(method: &str, url: &str, body: &[u8]) -> Result<Vec<(&'static str, String)>> {
-    let Some(s) = SIGNER.get() else {
-        return Ok(vec![]);
+/// (no key), nobody leads right now, or the leader could not be asked.
+/// Unsigned is safe: abe decides. With `ABE_LEADER=none` it answers as
+/// before; with `require` it refuses (401), as it should when no leader
+/// signs. Failing here instead would make an abe on its own depend on
+/// reaching the leader.
+pub async fn headers(method: &str, url: &str, body: &[u8]) -> Vec<(&'static str, String)> {
+    headers_with(SIGNER.get(), method, url, body).await
+}
+
+async fn headers_with(
+    s: Option<&Signer>,
+    method: &str,
+    url: &str,
+    body: &[u8],
+) -> Vec<(&'static str, String)> {
+    let Some(s) = s else {
+        return vec![];
     };
     let path = path_of(url);
-    Ok(match s.sign(method, &path, body).await? {
-        Some(sig) => sig.headers().to_vec(),
-        None => vec![],
-    })
+    match s.sign(method, &path, body).await {
+        Ok(Some(sig)) => sig.headers().to_vec(),
+        Ok(None) => vec![],
+        Err(e) => {
+            tracing::warn!("sending {method} {path} to abe unsigned: {e:#}");
+            vec![]
+        }
+    }
 }
 
 /// The path and query of `url`, as abe's router sees them.
@@ -425,6 +449,65 @@ mod tests {
             .unwrap();
         assert_eq!(sig.term, t);
         assert!(verifies(&public, &req, &sig), "signed by the leader's key");
+    }
+
+    /// A follower whose leader does not answer sends unsigned (abe
+    /// decides), instead of failing the request.
+    #[tokio::test]
+    async fn no_leader_to_sign_means_unsigned_not_failed() {
+        use crate::discovery::peer::{PeerInfo, PeerTable};
+        let (me, lead) = (uuid::Uuid::new_v4(), uuid::Uuid::new_v4());
+        let election = Arc::new(tokio::sync::RwLock::new(
+            crate::election::state::ElectionStateMachine::new(
+                me,
+                Duration::from_secs(10),
+                Duration::from_secs(5),
+            ),
+        ));
+        let peers = Arc::new(tokio::sync::RwLock::new(PeerTable::new()));
+        election.write().await.activate();
+        // a leader at an address nothing listens on
+        peers.write().await.insert(PeerInfo::new(
+            lead,
+            "lead".into(),
+            "http://127.0.0.1:9".into(),
+            10.0,
+        ));
+        peers
+            .write()
+            .await
+            .get_mut(&lead)
+            .unwrap()
+            .update_heartbeat(10.0, true, 1);
+        election
+            .write()
+            .await
+            .received_leader_heartbeat_in(lead, 1e9, Some(term(3)));
+        let (k, _) = key();
+        let s = Signer::from_parts(
+            k,
+            String::new(),
+            Leadership::for_test(
+                xdebbie_core::LeaderRef {
+                    node_id: Some(me),
+                    hostname: "me".into(),
+                    api_url: "http://me:23443".into(),
+                },
+                election,
+                peers,
+            ),
+        );
+        assert!(s.sign("GET", "/volumes", b"").await.is_err());
+        assert!(
+            headers_with(Some(&s), "GET", "https://10.22.0.1:2/volumes", b"")
+                .await
+                .is_empty()
+        );
+        assert!(
+            headers_with(None, "GET", "https://10.22.0.1:2/volumes", b"")
+                .await
+                .is_empty()
+        );
     }
 
     #[test]

@@ -75,6 +75,11 @@ pub struct Config {
     pub reconcile_interval_secs: u64,
     #[serde(default = "d_stale")]
     pub host_stale_secs: i64,
+    /// How long a box that does not lead waits for the leader to sign an
+    /// abe request (abe_sign.rs) before sending it unsigned. Every abe call
+    /// on a follower waits on it.
+    #[serde(default = "d_abe_sign_timeout")]
+    pub abe_sign_timeout_secs: u64,
     /// Hard cap on VMs per box (specs/abe-storage-addr.md, "Box shares"):
     /// placement refuses a box that has this many. It is what keeps a
     /// box's VMs inside its address share, so it may not exceed the share
@@ -247,6 +252,9 @@ fn d_interval() -> u64 {
 }
 fn d_stale() -> i64 {
     60
+}
+fn d_abe_sign_timeout() -> u64 {
+    3
 }
 fn d_max_vms() -> usize {
     crate::shares::DEFAULT_MAX_VMS_PER_BOX

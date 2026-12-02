@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.1] - 2026-12-02
+
+### Fixed
+- An abe request whose signature cannot be had (the leader does not answer
+  within `abe_sign_timeout_secs`, default 3, or this box has no key) goes
+  unsigned instead of failing; abe decides. With `ABE_LEADER=none` it
+  answers as before, with `require` it refuses. In 0.28.0 a follower's abe calls failed whenever
+  the leader could not be reached, even against an abe on its own.
+
+### Added
+- `abe_sign_timeout_secs` (default 3): how long a box that does not lead
+  waits for the leader to sign an abe request.
+
 ## [0.28.0] - 2026-12-02
 
 ### Added
