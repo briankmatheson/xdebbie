@@ -112,28 +112,33 @@ pub trait Hypervisor: Send + Sync + 'static {
     /// `state` (the domain stops there), undefine it, then disconnect and
     /// release every abe disk of it and every volume in `vols`, so the
     /// destination can claim them. A failure before the save resumes it.
+    /// Returns the hand-off: the epoch each volume was released at, for
+    /// the destination to claim at exactly (see [`crate::fenced::Pins`]).
     fn move_out(
         &self,
         host: &Host,
         vm: &Vm,
         vols: &[Volume],
         state: &std::path::Path,
-    ) -> impl Future<Output = Result<()>> + Send {
+    ) -> impl Future<Output = Result<crate::fenced::Pins>> + Send {
         let _ = (host, vm, vols, state);
         async { bail!("this hypervisor cannot move abe-backed VMs between boxes") }
     }
     /// The destination half (and the source's way back): claim and connect
     /// the VM's abe disks and `vols` here, define it, restore `state`
     /// paused, then resume it. A failure before the restore undoes what it
-    /// did here (domain undefined, disks disconnected and released).
+    /// did here (domain undefined, disks disconnected and released). A
+    /// volume in `pins` is claimed at exactly that epoch (the source's
+    /// hand-off); the way back passes none.
     fn move_in(
         &self,
         host: &Host,
         vm: &Vm,
         vols: &[Volume],
+        pins: &crate::fenced::Pins,
         state: &std::path::Path,
     ) -> impl Future<Output = Result<()>> + Send {
-        let _ = (host, vm, vols, state);
+        let _ = (host, vm, vols, pins, state);
         async { bail!("this hypervisor cannot move abe-backed VMs between boxes") }
     }
     /// Move abe-backed `vm` from `src` to `dst` with its attached `vols`
@@ -617,6 +622,42 @@ impl Virsh {
             Err(e) => return Err(fail(Kind::Unreachable, None, format!("{e:#}"))),
         }
         let me = self.guard.me.clone();
+        // A move in: the source handed the volume off at this epoch. Claim
+        // at exactly it, without reading: if anyone claimed it since, abe
+        // refuses (409) and the move rolls back.
+        if let Some(epoch) = self.guard.pinned(&d.id) {
+            let req = abe::ClaimReq {
+                holder: me.clone(),
+                vm: vm.map(|v| v.id.to_string()),
+                expect_epoch: epoch,
+                hostnqn: self.nvme.hostnqn(),
+            };
+            return match self.abe.claim(&d.server, &d.id, &req).await {
+                Ok(abe::ClaimOutcome::Won(e, c)) => {
+                    tracing::info!(volume = %d.id, epoch = c.epoch, "claimed volume {} for {me} at epoch {}, as handed off at {epoch}", d.id, c.epoch);
+                    d.traddr = e.traddr;
+                    d.port = e.port;
+                    self.guard.touch(&d.id);
+                    Ok(())
+                }
+                Ok(abe::ClaimOutcome::Lost(c)) if c.holder.as_deref() == Some(me.as_str()) => {
+                    self.guard.touch(&d.id);
+                    Ok(())
+                }
+                Ok(abe::ClaimOutcome::Lost(c)) => Err(fail(
+                    Kind::ClaimRefused,
+                    c.holder.clone(),
+                    format!(
+                        "abe {} refused the claim on {}: the source handed it off at epoch {epoch}, but it is at epoch {} now, held by {}; not taking it",
+                        d.server,
+                        d.id,
+                        c.epoch,
+                        c.holder.as_deref().unwrap_or("nobody")
+                    ),
+                )),
+                Err(e) => Err(fail(Kind::Unreachable, None, format!("{e:#}"))),
+            };
+        }
         let cur = match self.abe.claim_get(&d.server, &d.id).await {
             Ok(c) => c,
             Err(e) => return Err(fail(Kind::Unreachable, None, format!("{e:#}"))),
@@ -689,14 +730,15 @@ impl Virsh {
     /// detach, a VM that moved away), so the next box takes it without an
     /// approved takeover. Only when we hold it, and only against an abe
     /// with `release` (>= 0.13); an older abe keeps the claim as before.
-    /// Never fails the caller: a claim left standing is logged.
-    pub async fn release_claim(&self, d: &Disk) {
+    /// Never fails the caller: a claim left standing is logged. Returns
+    /// the epoch it was released at (what the next claim must expect).
+    pub async fn release_claim(&self, d: &Disk) -> Option<u64> {
         match self.abe.has(&d.server, "release").await {
             Ok(true) => {}
-            Ok(false) => return,
+            Ok(false) => return None,
             Err(e) => {
                 tracing::warn!(volume = %d.id, "releasing claim on {}: {e:#}", d.id);
-                return;
+                return None;
             }
         }
         let me = self.guard.me.clone();
@@ -704,20 +746,25 @@ impl Virsh {
             Ok(c) => c,
             Err(e) => {
                 tracing::warn!(volume = %d.id, "releasing claim on {}: {e:#}", d.id);
-                return;
+                return None;
             }
         };
         if cur.holder.as_deref() != Some(me.as_str()) {
-            return;
+            return None;
         }
         match self.abe.release(&d.server, &d.id, &me, cur.epoch).await {
-            Ok(true) => {
-                tracing::info!(volume = %d.id, epoch = cur.epoch + 1, "released claim on {}", d.id)
+            Ok(Some(epoch)) => {
+                tracing::info!(volume = %d.id, epoch, "released claim on {}", d.id);
+                Some(epoch)
             }
-            Ok(false) => {
-                tracing::warn!(volume = %d.id, "release of {} refused: the claim moved", d.id)
+            Ok(None) => {
+                tracing::warn!(volume = %d.id, "release of {} refused: the claim moved", d.id);
+                None
             }
-            Err(e) => tracing::warn!(volume = %d.id, "releasing claim on {}: {e:#}", d.id),
+            Err(e) => {
+                tracing::warn!(volume = %d.id, "releasing claim on {}: {e:#}", d.id);
+                None
+            }
         }
     }
 
@@ -1890,7 +1937,7 @@ impl Hypervisor for Virsh {
         vm: &Vm,
         vols: &[Volume],
         state: &std::path::Path,
-    ) -> Result<()> {
+    ) -> Result<crate::fenced::Pins> {
         if !uri_is_local(&host.uri) {
             bail!("moving VMs off remote host {} is not supported", host.name);
         }
@@ -1949,17 +1996,21 @@ impl Hypervisor for Virsh {
         self.run(&host.uri, &["undefine", &d, "--nvram"])
             .await
             .with_context(|| format!("undefining {}", vm.spec.name))?;
-        // 4a. the source's half of moving the fences
+        // 4a. the source's half of moving the fences: release each claim
+        // and hand off the epoch it was released at
+        let mut pins = crate::fenced::Pins::new();
         for disk in &disks {
             self.nvme
                 .disconnect(disk.nqn())
                 .await
                 .with_context(|| format!("disconnecting {}", disk.id))?;
             self.guard.forget(&disk.id);
-            self.release_claim(disk).await;
+            if let Some(epoch) = self.release_claim(disk).await {
+                pins.insert(disk.id.clone(), epoch);
+            }
         }
-        tracing::info!(vm = %vm.spec.name, disks = disks.len(), "move: disconnected and released");
-        Ok(())
+        tracing::info!(vm = %vm.spec.name, disks = disks.len(), pinned = pins.len(), "move: disconnected and released");
+        Ok(pins)
     }
 
     async fn move_in(
@@ -1967,12 +2018,14 @@ impl Hypervisor for Virsh {
         host: &Host,
         vm: &Vm,
         vols: &[Volume],
+        pins: &crate::fenced::Pins,
         state: &std::path::Path,
     ) -> Result<()> {
         if !uri_is_local(&host.uri) {
             bail!("moving VMs onto remote host {} is not supported", host.name);
         }
         let d = vm.domain_ref();
+        self.guard.pin(pins);
         let r = async {
             // 4b. move the fences: claim and connect every abe disk here
             // (provision does the VM's own, then defines the domain)
@@ -2016,6 +2069,7 @@ impl Hypervisor for Virsh {
             anyhow::Ok(())
         }
         .await;
+        self.guard.unpin(pins.keys().cloned());
         if let Err(e) = r {
             // Nothing runs here yet: undo, so the source can take it back.
             if self.state(host, vm).await.ok().flatten() == Some(DomState::Off) {

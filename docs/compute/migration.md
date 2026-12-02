@@ -32,8 +32,11 @@ boxes in five steps, the same `xdctl vm migrate` and `xdctl host drain`:
    destination, into `moves/VM_ID.save` beside `state_file`;
 4. **move the fences**: the source disconnects every abe disk and
    volume and gives its claim back (abe >= 0.13, `POST
-   /claim/ID/release`); the destination claims each one and connects it,
-   then defines the VM;
+   /claim/ID/release`), and hands the leader the epoch each one was
+   released at; the destination claims each one at exactly that epoch
+   (it never reads the claim first) and connects it, then defines the VM.
+   If anyone claimed a volume in between, abe refuses the destination's
+   claim and the VM goes back to the source;
 5. **unpause**: the destination restores the saved memory paused, under
    its own domain name and seed image, and resumes it.
 

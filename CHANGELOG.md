@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.2] - 2026-12-02
+
+### Changed
+- An abe-backed VM's move pins its fences to one epoch: the source hands
+  the leader the epoch each claim was released at, and the destination
+  claims at exactly that epoch, without reading the claim first. A claim
+  anyone made in between (another box, a deposed leader's move) makes the
+  destination's claim fail, and the VM goes back to the source. Before,
+  the destination took whatever epoch it read, so between the release
+  and its claim any box could take the volume.
+
+### Fixed
+- Moving an abe-backed VM off a box that is not the leader failed: the
+  leader asked the source for the saved memory (`move-state`) without a
+  JSON content type, the agent answered 415, and the VM went back.
+
 ## [0.27.1] - 2026-12-02
 
 ### Fixed

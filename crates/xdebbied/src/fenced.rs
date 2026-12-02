@@ -226,7 +226,17 @@ pub struct Guard {
     entries: Mutex<BTreeMap<String, Entry>>,
     /// Volumes this process claimed or connected lately, by id.
     touched: Mutex<HashMap<String, Instant>>,
+    /// Volumes moving in, by id: the epoch their source released them at.
+    /// The claim here must expect exactly that epoch (see [`Pins`]).
+    pins: Mutex<HashMap<String, u64>>,
 }
+
+/// A move's hand-off of its fences: volume id -> the epoch the source
+/// released it at. The destination claims each at exactly that epoch,
+/// never at whatever it reads, so a claim anyone else made in between
+/// (another box, a deposed leader's move) makes the move fail and roll
+/// back instead of racing it.
+pub type Pins = BTreeMap<String, u64>;
 
 impl Guard {
     /// The ledger at `path` (`None`: in memory only, for tests). A file
@@ -262,6 +272,7 @@ impl Guard {
             me: me.to_string(),
             backoff,
             entries: Mutex::new(entries),
+            pins: Mutex::default(),
             touched: Mutex::default(),
         }
     }
@@ -482,6 +493,27 @@ impl Guard {
                 e
             })
             .collect()
+    }
+
+    /// Claims of these volumes must expect these epochs (a move in).
+    pub fn pin(&self, pins: &Pins) {
+        self.pins
+            .lock()
+            .unwrap()
+            .extend(pins.iter().map(|(k, v)| (k.clone(), *v)));
+    }
+
+    /// Drop the pins of these volumes (the move in is over).
+    pub fn unpin(&self, ids: impl IntoIterator<Item = String>) {
+        let mut m = self.pins.lock().unwrap();
+        for id in ids {
+            m.remove(&id);
+        }
+    }
+
+    /// The epoch a claim of `id` must expect, if it is pinned.
+    pub fn pinned(&self, id: &str) -> Option<u64> {
+        self.pins.lock().unwrap().get(id).copied()
     }
 
     /// This process claimed or connected `id` just now.
@@ -1366,17 +1398,18 @@ mod tests {
     const HELD: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
     const FREE: &str = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
     const RACED: &str = "cccccccccccccccccccccccccccccccc";
+    const MINE: &str = "dddddddddddddddddddddddddddddddd";
 
     /// abe 0.10's claim routes: HELD is box-b's, FREE nobody's, RACED is
     /// free to read but taken (409, box-c) when claimed. Records calls.
     async fn fake_abe() -> (String, Arc<Mutex<Vec<String>>>) {
         use axum::{Json, Router, extract::Path, http::StatusCode, routing::get};
         let calls = Arc::new(Mutex::new(Vec::<String>::new()));
-        let (c1, c2) = (calls.clone(), calls.clone());
+        let (c1, c2, c3) = (calls.clone(), calls.clone(), calls.clone());
         let r = Router::new()
             .route(
                 "/version",
-                get(|| async { Json(serde_json::json!({"version": "0.10.0", "features": ["name", "base", "clone", "fence", "claim"]})) }),
+                get(|| async { Json(serde_json::json!({"version": "0.13.0", "features": ["name", "base", "clone", "fence", "claim", "release"]})) }),
             )
             .route(
                 "/claim/{id}",
@@ -1384,8 +1417,8 @@ mod tests {
                     let c = c1.clone();
                     async move {
                         c.lock().unwrap().push(format!("GET {id}"));
-                        let holder = (id == HELD).then_some("box-b");
-                        Json(serde_json::json!({"epoch": if holder.is_some() { 3 } else { 0 }, "holder": holder,
+                        let holder = if id == MINE { Some("box-a") } else { (id == HELD).then_some("box-b") };
+                        Json(serde_json::json!({"epoch": if id == MINE { 7 } else if holder.is_some() { 3 } else { 0 }, "holder": holder,
                             "vm": null, "since": null, "client": holder.map(|_| "192.0.2.2"), "hostnqn": null}))
                     }
                 })
@@ -1400,6 +1433,17 @@ mod tests {
                         (StatusCode::OK, Json(serde_json::json!({"message": "", "id": id, "port": "23007",
                             "traddr": "192.0.2.1", "nqn": id, "epoch": b["expect_epoch"].as_u64().unwrap() + 1,
                             "holder": b["holder"], "vm": b["vm"], "since": "x", "client": "192.0.2.9", "hostnqn": null})))
+                    }
+                }),
+            )
+            .route(
+                "/claim/{id}/release",
+                axum::routing::post(move |Path(id): Path<String>, Json(b): Json<serde_json::Value>| {
+                    let c = c3.clone();
+                    async move {
+                        c.lock().unwrap().push(format!("RELEASE {id} {b}"));
+                        Json(serde_json::json!({"epoch": b["expect_epoch"].as_u64().unwrap() + 1, "holder": null,
+                            "vm": null, "since": "x", "client": null, "hostnqn": null}))
                     }
                 }),
             );
@@ -1450,6 +1494,52 @@ mod tests {
             populated: true,
             origin: None,
         }
+    }
+
+    /// A move's fences: the source's release hands off the epoch it
+    /// released at; the destination claims at exactly that epoch without
+    /// reading the claim, and a claim someone made in between is refused.
+    #[tokio::test]
+    async fn a_move_claims_at_exactly_the_epoch_the_source_released_at() {
+        let t = tempfile::tempdir().unwrap();
+        let (url, calls) = fake_abe().await;
+        let hv = virsh(t.path(), "exit 0", "exit 1");
+        // the source (box-a holds MINE at epoch 7): released at 8
+        assert_eq!(hv.release_claim(&disk(&url, MINE)).await, Some(8));
+        assert!(calls.lock().unwrap().iter().any(
+            |c| c.starts_with(&format!("RELEASE {MINE}")) && c.contains(r#""expect_epoch":7"#)
+        ));
+        // not ours: nothing released, nothing handed off
+        assert_eq!(hv.release_claim(&disk(&url, HELD)).await, None);
+
+        // the destination, pinned at 8: one POST at 8, no GET
+        let n = calls.lock().unwrap().len();
+        hv.guard.pin(&Pins::from([(FREE.to_string(), 8)]));
+        let mut f = disk(&url, FREE);
+        hv.claim(&mut f, None, "volume pv-2", false).await.unwrap();
+        let after: Vec<String> = calls.lock().unwrap()[n..].to_vec();
+        assert!(!after.iter().any(|c| c.starts_with("GET")), "{after:?}");
+        assert!(
+            after.iter().any(
+                |c| c.starts_with(&format!("POST {FREE}")) && c.contains(r#""expect_epoch":8"#)
+            ),
+            "{after:?}"
+        );
+
+        // someone claimed it since the hand-off: refused, not taken
+        hv.guard.pin(&Pins::from([(RACED.to_string(), 8)]));
+        let mut r = disk(&url, RACED);
+        let e = hv
+            .claim(&mut r, None, "volume pv-3", false)
+            .await
+            .unwrap_err();
+        let e = format!("{e:#}");
+        assert!(
+            e.contains("handed it off at epoch 8") && e.contains("box-c"),
+            "{e}"
+        );
+        hv.guard.unpin([FREE.to_string(), RACED.to_string()]);
+        assert_eq!(hv.guard.pinned(FREE), None);
     }
 
     #[tokio::test]

@@ -457,15 +457,16 @@ impl Client {
     }
 
     /// Give back our claim on `id` (abe >= 0.13, feature `release`): only
-    /// the holder, at `expect_epoch`. 409 (someone else holds it, or the
-    /// epoch moved) is an answer, `Ok(false)`, not an error.
+    /// the holder, at `expect_epoch`. `Some(epoch)`: released, and `epoch`
+    /// is the one the next claim must expect. 409 (someone else holds it,
+    /// or the epoch moved) is an answer, `Ok(None)`, not an error.
     pub async fn release(
         &self,
         base: &str,
         id: &str,
         holder: &str,
         expect_epoch: u64,
-    ) -> Result<bool> {
+    ) -> Result<Option<u64>> {
         let url = Self::url(base, &format!("/claim/{id}/release"));
         let r = self
             .http
@@ -477,16 +478,23 @@ impl Client {
             .with_context(|| format!("POST {url}"))?;
         let st = r.status();
         if st == reqwest::StatusCode::CONFLICT {
-            return Ok(false);
+            return Ok(None);
         }
+        let body = r.text().await.unwrap_or_default();
         if !st.is_success() {
             return Err(AbeHttpError {
                 status: st.as_u16(),
-                body: r.text().await.unwrap_or_default(),
+                body,
             })
             .with_context(|| format!("abe {base}: release {id}"));
         }
-        Ok(true)
+        // The reply is the claim as it now stands; an abe that leaves the
+        // epoch out released at expect_epoch + 1 (docs/reference.md).
+        let epoch = serde_json::from_str::<Claim>(&body)
+            .ok()
+            .filter(|_| body.contains("\"epoch\""))
+            .map_or(expect_epoch + 1, |c| c.epoch);
+        Ok(Some(epoch))
     }
 
     /// The base volume for `image` (made raw, no fio, `bytes` big), the

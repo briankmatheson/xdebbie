@@ -99,6 +99,11 @@ pub struct MoveReq {
     pub vm: Vm,
     #[serde(default)]
     pub vols: Vec<Volume>,
+    /// The source's hand-off (`move-out`'s reply), for the destination:
+    /// each volume's claim is taken at exactly this epoch. Empty on the
+    /// way back and from an older source.
+    #[serde(default)]
+    pub pins: crate::fenced::Pins,
 }
 /// The header that carries a [`MoveReq`] (JSON) beside `move-in`'s body,
 /// which is the saved memory itself.
@@ -312,13 +317,19 @@ impl<H: Hypervisor> Dispatch<H> {
         agent: &str,
         op: &str,
         body: reqwest::Body,
+        content_type: &str,
         header: Option<String>,
     ) -> Result<reqwest::Response> {
         if self.link.is_some() {
             bail!("agent {agent} {op}: not carried by the simulated link");
         }
         let url = format!("{}/v1/agent/{op}", agent.trim_end_matches('/'));
-        let mut r = self.http.post(&url).body(body);
+        // The agent's Json extractor refuses a body without its type (415).
+        let mut r = self
+            .http
+            .post(&url)
+            .header(reqwest::header::CONTENT_TYPE, content_type)
+            .body(body);
         if let Some(h) = header {
             r = r.header(MOVE_HEADER, h);
         }
@@ -347,9 +358,13 @@ impl<H: Hypervisor> Dispatch<H> {
         crate::libvirt::move_state_path(&self.cfg.state_file, vm)
     }
 
-    async fn move_out_on(&self, src: &Host, req: &MoveReq) -> Result<()> {
+    async fn move_out_on(&self, src: &Host, req: &MoveReq) -> Result<crate::fenced::Pins> {
         match self.target(src)? {
-            Target::Agent(a) => self.call::<_, Empty>(&a, "move-out", req).await.map(drop),
+            // An older agent answers `{}`: no pins, claimed as before.
+            Target::Agent(a) => {
+                self.call::<_, crate::fenced::Pins>(&a, "move-out", req)
+                    .await
+            }
             Target::Local(h) => {
                 let path = self.move_path(&req.vm);
                 self.local.move_out(&h, &req.vm, &req.vols, &path).await
@@ -363,7 +378,9 @@ impl<H: Hypervisor> Dispatch<H> {
             Target::Agent(a) => self.call::<_, Empty>(&a, "move-back", req).await.map(drop),
             Target::Local(h) => {
                 let path = self.move_path(&req.vm);
-                self.local.move_in(&h, &req.vm, &req.vols, &path).await
+                self.local
+                    .move_in(&h, &req.vm, &req.vols, &req.pins, &path)
+                    .await
             }
         }
     }
@@ -392,7 +409,9 @@ impl<H: Hypervisor> Dispatch<H> {
             match self.target(src)? {
                 Target::Agent(a) => {
                     let body = reqwest::Body::from(serde_json::to_vec(out)?);
-                    let resp = self.raw(&a, "move-state", body, None).await?;
+                    let resp = self
+                        .raw(&a, "move-state", body, "application/json", None)
+                        .await?;
                     Box::pin(resp.bytes_stream().map_err(std::io::Error::other))
                 }
                 Target::Local(_) => {
@@ -409,6 +428,7 @@ impl<H: Hypervisor> Dispatch<H> {
                     &a,
                     "move-in",
                     reqwest::Body::wrap_stream(stream),
+                    "application/octet-stream",
                     Some(header),
                 )
                 .await
@@ -417,7 +437,9 @@ impl<H: Hypervisor> Dispatch<H> {
             Target::Local(h) => {
                 let path = self.move_path(&inn.vm);
                 write_stream(&path, stream).await?;
-                self.local.move_in(&h, &inn.vm, &inn.vols, &path).await
+                self.local
+                    .move_in(&h, &inn.vm, &inn.vols, &inn.pins, &path)
+                    .await
             }
         }
     }
@@ -718,15 +740,20 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
             host: src.clone(),
             vm: vm.clone(),
             vols: vols.to_vec(),
-        };
-        let inn = MoveReq {
-            host: dst.clone(),
-            ..out.clone()
+            pins: Default::default(),
         };
         let t0 = std::time::Instant::now();
-        self.move_out_on(src, &out)
+        let pins = self
+            .move_out_on(src, &out)
             .await
             .with_context(|| format!("pausing and saving {} on {}", vm.spec.name, src.name))?;
+        // The destination claims each volume at exactly the epoch the
+        // source released it at; the way back (`out`) claims as usual.
+        let inn = MoveReq {
+            host: dst.clone(),
+            pins,
+            ..out.clone()
+        };
         match self.carry_and_move_in(src, dst, &out, &inn).await {
             Ok(()) => {
                 tracing::info!(vm = %vm.spec.name, from = %src.name, to = %dst.name, secs = t0.elapsed().as_secs_f32(), "moved abe-backed VM");
@@ -985,14 +1012,18 @@ async fn attach_volume<H: Hypervisor>(
             .map_err(err)?;
     Ok(Json(TargetResp { target }))
 }
-async fn move_out<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<MoveReq>) -> R<Empty> {
+async fn move_out<H: Hypervisor>(
+    State(a): State<AgentApi<H>>,
+    Json(q): Json<MoveReq>,
+) -> R<crate::fenced::Pins> {
     let host = own(&a.cfg, &q.host)?;
     a.expect(&q.vm, Expect::Leaving);
     let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
-    a.hv.move_out(&host, &q.vm, &q.vols, &path)
-        .await
-        .map_err(err)?;
-    Ok(Json(Empty {}))
+    let pins =
+        a.hv.move_out(&host, &q.vm, &q.vols, &path)
+            .await
+            .map_err(err)?;
+    Ok(Json(pins))
 }
 /// The saved memory of a VM moving out, streamed to the leader.
 async fn move_state<H: Hypervisor>(
@@ -1025,7 +1056,7 @@ async fn move_in<H: Hypervisor>(
     let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
     let stream = Box::pin(body.into_data_stream().map_err(std::io::Error::other));
     write_stream(&path, stream).await.map_err(err)?;
-    a.hv.move_in(&host, &q.vm, &q.vols, &path)
+    a.hv.move_in(&host, &q.vm, &q.vols, &q.pins, &path)
         .await
         .map_err(err)?;
     Ok(Json(Empty {}))
@@ -1037,7 +1068,7 @@ async fn move_back<H: Hypervisor>(
 ) -> R<Empty> {
     let host = own(&a.cfg, &q.host)?;
     let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
-    a.hv.move_in(&host, &q.vm, &q.vols, &path)
+    a.hv.move_in(&host, &q.vm, &q.vols, &Default::default(), &path)
         .await
         .map_err(err)?;
     Ok(Json(Empty {}))
@@ -1115,6 +1146,10 @@ mod tests {
     struct Fake {
         calls: std::sync::Mutex<Vec<String>>,
         doms: std::sync::Mutex<std::collections::BTreeSet<String>>,
+        /// What `move_out` hands off; the pins each `move_in` got.
+        hand_off: crate::fenced::Pins,
+        pins_in: std::sync::Mutex<Vec<crate::fenced::Pins>>,
+        fail_move_in: bool,
     }
     impl Fake {
         fn log(&self, host: &Host, what: &str) {
@@ -1220,6 +1255,108 @@ mod tests {
             self.log(h, "detach_volume");
             Ok(())
         }
+        async fn move_out(
+            &self,
+            h: &Host,
+            _: &Vm,
+            _: &[Volume],
+            state: &std::path::Path,
+        ) -> Result<crate::fenced::Pins> {
+            self.log(h, "move_out");
+            std::fs::create_dir_all(state.parent().unwrap())?;
+            std::fs::write(state, b"memory")?;
+            Ok(self.hand_off.clone())
+        }
+        async fn move_in(
+            &self,
+            h: &Host,
+            _: &Vm,
+            _: &[Volume],
+            pins: &crate::fenced::Pins,
+            state: &std::path::Path,
+        ) -> Result<()> {
+            self.log(h, "move_in");
+            assert_eq!(std::fs::read(state)?, b"memory");
+            self.pins_in.lock().unwrap().push(pins.clone());
+            if self.fail_move_in {
+                bail!("no room here");
+            }
+            Ok(())
+        }
+    }
+
+    /// Serve `fake` as box `name`'s agent; its state files under `dir`.
+    async fn serve_box(fake: Arc<Fake>, name: &str, dir: &std::path::Path) -> String {
+        let cfg: Config = toml::from_str(&format!(
+            "state_file = '{}/state.json'\n[[hosts]]\nname = '{name}'\nuri = 'qemu:///system'\nstorage_pool = 'abe'\nbridge = 'virbr-xdebbie'",
+            dir.display()
+        ))
+        .unwrap();
+        let app = Router::new().nest(
+            "/v1",
+            router(AgentApi {
+                hv: fake,
+                cfg: Arc::new(cfg),
+                fence: None,
+            }),
+        );
+        let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", l.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(l, app).await.unwrap() });
+        url
+    }
+
+    /// The source's hand-off reaches the destination through the leader:
+    /// it claims at exactly those epochs. The way back claims unpinned.
+    #[tokio::test]
+    async fn a_move_hands_the_released_epochs_to_the_destination() {
+        let (t1, t2) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let pins = crate::fenced::Pins::from([("0123456789abcdef0123456789abcdef".to_string(), 8)]);
+        let src = Arc::new(Fake {
+            hand_off: pins.clone(),
+            ..Default::default()
+        });
+        let dst = Arc::new(Fake::default());
+        let (u1, u2) = (
+            serve_box(src.clone(), "box1", t1.path()).await,
+            serve_box(dst.clone(), "box2", t2.path()).await,
+        );
+        let d = Dispatch {
+            local: Arc::new(Fake::default()),
+            cfg: Arc::new(toml::from_str("state_file = 'unused'").unwrap()),
+            http: reqwest::Client::new(),
+            tokens: None,
+            me: "http://leader:23443".into(),
+            link: None,
+            fence: None,
+        };
+        let (h1, h2) = (
+            host("box1", "qemu+tls://10.23.1.1/system", Some(&u1)),
+            host("box2", "qemu+tls://10.23.1.2/system", Some(&u2)),
+        );
+        let v = vm("w1-md-abc");
+        d.move_vm(&h1, &h2, &v, &[]).await.unwrap();
+        assert_eq!(*dst.pins_in.lock().unwrap(), vec![pins.clone()]);
+        assert!(src.pins_in.lock().unwrap().is_empty(), "no way back needed");
+
+        // the destination fails: the source takes it back, unpinned
+        let bad = Arc::new(Fake {
+            fail_move_in: true,
+            ..Default::default()
+        });
+        let t3 = tempfile::tempdir().unwrap();
+        let h3 = host(
+            "box3",
+            "qemu+tls://10.23.1.3/system",
+            Some(&serve_box(bad.clone(), "box3", t3.path()).await),
+        );
+        let e = d.move_vm(&h1, &h3, &v, &[]).await.unwrap_err();
+        assert!(format!("{e:#}").contains("runs on box1 again"), "{e:#}");
+        assert_eq!(*bad.pins_in.lock().unwrap(), vec![pins]);
+        assert_eq!(
+            *src.pins_in.lock().unwrap(),
+            vec![crate::fenced::Pins::new()]
+        );
     }
 
     fn vm(name: &str) -> Vm {
