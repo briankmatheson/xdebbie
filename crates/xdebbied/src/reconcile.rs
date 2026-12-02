@@ -706,7 +706,19 @@ impl<H: Hypervisor> Reconciler<H> {
                         ..Default::default()
                     };
                 };
-                match self.hv.migrate(h, dst, vm).await {
+                let moved = if vm.spec.storage == Storage::Abe {
+                    // abe-backed: pause, sync, move, move the fences, unpause
+                    let vols: Vec<Volume> = st
+                        .volumes
+                        .values()
+                        .filter(|v| v.attached.as_ref().is_some_and(|a| a.vm == vm.id))
+                        .cloned()
+                        .collect();
+                    self.hv.move_vm(h, dst, vm, &vols).await
+                } else {
+                    self.hv.migrate(h, dst, vm).await
+                };
+                match moved {
                     Ok(()) => {
                         info!(vm = %vm.spec.name, from = %h.name, to = %dst.name, "migrated");
                         Patch {

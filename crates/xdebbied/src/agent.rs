@@ -92,6 +92,17 @@ pub struct MigrateReq {
     pub dst: Host,
     pub vm: Vm,
 }
+/// One VM moving between boxes, as each half of it needs it.
+#[derive(Serialize, Deserialize, Clone)]
+pub struct MoveReq {
+    pub host: Host,
+    pub vm: Vm,
+    #[serde(default)]
+    pub vols: Vec<Volume>,
+}
+/// The header that carries a [`MoveReq`] (JSON) beside `move-in`'s body,
+/// which is the saved memory itself.
+pub const MOVE_HEADER: &str = "x-xdebbie-move";
 #[derive(Serialize, Deserialize)]
 pub struct ExpectReq {
     pub host: Host,
@@ -293,6 +304,146 @@ impl<H: Hypervisor> Dispatch<H> {
         }
         serde_json::from_slice(&body).with_context(|| format!("agent {url}: parsing reply"))
     }
+
+    /// POST to an agent outside [`Self::call`]: a body that is not JSON
+    /// (the saved memory of a moving VM), a reply read as it comes.
+    async fn raw(
+        &self,
+        agent: &str,
+        op: &str,
+        body: reqwest::Body,
+        header: Option<String>,
+    ) -> Result<reqwest::Response> {
+        if self.link.is_some() {
+            bail!("agent {agent} {op}: not carried by the simulated link");
+        }
+        let url = format!("{}/v1/agent/{op}", agent.trim_end_matches('/'));
+        let mut r = self.http.post(&url).body(body);
+        if let Some(h) = header {
+            r = r.header(MOVE_HEADER, h);
+        }
+        if let Some(t) = &self.tokens {
+            r = r.bearer_auth(t.get().await.current);
+        }
+        // Gigabytes over the mesh: no overall timeout, only the client's
+        // connect timeout.
+        let resp = r
+            .timeout(std::time::Duration::from_secs(3600))
+            .send()
+            .await
+            .with_context(|| format!("agent {url}"))?;
+        let status = resp.status();
+        if !status.is_success() {
+            let body = resp.bytes().await.unwrap_or_default();
+            let msg = serde_json::from_slice::<ApiError>(&body)
+                .map(|e| e.error)
+                .unwrap_or_else(|_| String::from_utf8_lossy(&body).trim().to_string());
+            bail!("agent {agent} {op}: {status}: {msg}");
+        }
+        Ok(resp)
+    }
+
+    fn move_path(&self, vm: &Vm) -> std::path::PathBuf {
+        crate::libvirt::move_state_path(&self.cfg.state_file, vm)
+    }
+
+    async fn move_out_on(&self, src: &Host, req: &MoveReq) -> Result<()> {
+        match self.target(src)? {
+            Target::Agent(a) => self.call::<_, Empty>(&a, "move-out", req).await.map(drop),
+            Target::Local(h) => {
+                let path = self.move_path(&req.vm);
+                self.local.move_out(&h, &req.vm, &req.vols, &path).await
+            }
+        }
+    }
+
+    /// The source takes its VM back from the state file it kept.
+    async fn move_back_on(&self, src: &Host, req: &MoveReq) -> Result<()> {
+        match self.target(src)? {
+            Target::Agent(a) => self.call::<_, Empty>(&a, "move-back", req).await.map(drop),
+            Target::Local(h) => {
+                let path = self.move_path(&req.vm);
+                self.local.move_in(&h, &req.vm, &req.vols, &path).await
+            }
+        }
+    }
+
+    async fn move_done_on(&self, src: &Host, req: &MoveReq) -> Result<()> {
+        match self.target(src)? {
+            Target::Agent(a) => self.call::<_, Empty>(&a, "move-done", req).await.map(drop),
+            Target::Local(h) => {
+                let path = self.move_path(&req.vm);
+                self.local.move_done(&h, &req.vm, &path).await
+            }
+        }
+    }
+
+    /// Carry the saved memory from the source to the destination and have
+    /// the destination move the VM in.
+    async fn carry_and_move_in(
+        &self,
+        src: &Host,
+        dst: &Host,
+        out: &MoveReq,
+        inn: &MoveReq,
+    ) -> Result<()> {
+        use futures::TryStreamExt;
+        let stream: futures::stream::BoxStream<'static, std::io::Result<bytes::Bytes>> =
+            match self.target(src)? {
+                Target::Agent(a) => {
+                    let body = reqwest::Body::from(serde_json::to_vec(out)?);
+                    let resp = self.raw(&a, "move-state", body, None).await?;
+                    Box::pin(resp.bytes_stream().map_err(std::io::Error::other))
+                }
+                Target::Local(_) => {
+                    let f = tokio::fs::File::open(self.move_path(&out.vm))
+                        .await
+                        .context("opening the saved memory here")?;
+                    Box::pin(tokio_util::io::ReaderStream::new(f))
+                }
+            };
+        match self.target(dst)? {
+            Target::Agent(a) => {
+                let header = serde_json::to_string(inn)?;
+                self.raw(
+                    &a,
+                    "move-in",
+                    reqwest::Body::wrap_stream(stream),
+                    Some(header),
+                )
+                .await
+                .map(drop)
+            }
+            Target::Local(h) => {
+                let path = self.move_path(&inn.vm);
+                write_stream(&path, stream).await?;
+                self.local.move_in(&h, &inn.vm, &inn.vols, &path).await
+            }
+        }
+    }
+}
+
+/// Write a byte stream to `path` (its directory made first).
+async fn write_stream(
+    path: &std::path::Path,
+    mut stream: futures::stream::BoxStream<'static, std::io::Result<bytes::Bytes>>,
+) -> Result<u64> {
+    use futures::StreamExt;
+    use tokio::io::AsyncWriteExt;
+    if let Some(dir) = path.parent() {
+        tokio::fs::create_dir_all(dir).await?;
+    }
+    let mut f = tokio::fs::File::create(path)
+        .await
+        .with_context(|| format!("creating {}", path.display()))?;
+    let mut n = 0u64;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.context("receiving the saved memory")?;
+        n += chunk.len() as u64;
+        f.write_all(&chunk).await?;
+    }
+    f.sync_all().await?;
+    Ok(n)
 }
 
 impl<H: Hypervisor> Hypervisor for Dispatch<H> {
@@ -536,6 +687,67 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
         }
     }
 
+    /// pause, sync, move the VM, move the fences, unpause (the user's
+    /// order, 2026-12-02). The source saves the paused VM's memory and
+    /// releases its claims; the saved memory streams through here to the
+    /// destination, which claims, connects, restores paused and resumes.
+    /// If the destination fails, the source takes it back from the copy it
+    /// kept.
+    async fn move_vm(&self, src: &Host, dst: &Host, vm: &Vm, vols: &[Volume]) -> Result<()> {
+        // The MAC fences, as for a live migration.
+        match self.target(dst)? {
+            Target::Agent(a) => {
+                let req = ExpectReq {
+                    host: dst.clone(),
+                    vm: vm.clone(),
+                    why: Expect::Arriving,
+                };
+                if let Err(e) = self.call::<_, Empty>(&a, "expect", &req).await {
+                    let e = format!("{e:#}");
+                    if !e.contains("404") {
+                        bail!("destination {} did not open its MAC fence: {e}", dst.name);
+                    }
+                }
+            }
+            Target::Local(_) => self.expect_here(dst, vm, Expect::Arriving),
+        }
+        if matches!(self.target(src)?, Target::Local(_)) {
+            self.expect_here(src, vm, Expect::Leaving);
+        }
+        let out = MoveReq {
+            host: src.clone(),
+            vm: vm.clone(),
+            vols: vols.to_vec(),
+        };
+        let inn = MoveReq {
+            host: dst.clone(),
+            ..out.clone()
+        };
+        let t0 = std::time::Instant::now();
+        self.move_out_on(src, &out)
+            .await
+            .with_context(|| format!("pausing and saving {} on {}", vm.spec.name, src.name))?;
+        match self.carry_and_move_in(src, dst, &out, &inn).await {
+            Ok(()) => {
+                tracing::info!(vm = %vm.spec.name, from = %src.name, to = %dst.name, secs = t0.elapsed().as_secs_f32(), "moved abe-backed VM");
+                if let Err(e) = self.move_done_on(src, &out).await {
+                    tracing::warn!(vm = %vm.spec.name, host = %src.name, "cleaning up after the move: {e:#}");
+                }
+                Ok(())
+            }
+            Err(e) => {
+                tracing::error!(vm = %vm.spec.name, to = %dst.name, "move failed: {e:#}; taking it back on {}", src.name);
+                match self.move_back_on(src, &out).await {
+                    Ok(()) => Err(e.context(format!("moving to {}; it runs on {} again", dst.name, src.name))),
+                    Err(e2) => Err(e.context(format!(
+                        "moving to {}; taking it back on {} failed too ({e2:#}): it is saved there, paused",
+                        dst.name, src.name
+                    ))),
+                }
+            }
+        }
+    }
+
     async fn attach_volume(&self, host: &Host, vm: &Vm, vol: &Volume) -> Result<String> {
         match self.target(host)? {
             Target::Agent(a) => {
@@ -615,6 +827,14 @@ pub fn router<H: Hypervisor>(api: AgentApi<H>) -> Router {
         .route("/agent/expect", post(expect::<H>))
         .route("/agent/attach-volume", post(attach_volume::<H>))
         .route("/agent/detach-volume", post(detach_volume::<H>))
+        .route("/agent/move-out", post(move_out::<H>))
+        .route("/agent/move-state", post(move_state::<H>))
+        .route(
+            "/agent/move-in",
+            post(move_in::<H>).layer(axum::extract::DefaultBodyLimit::disable()),
+        )
+        .route("/agent/move-back", post(move_back::<H>))
+        .route("/agent/move-done", post(move_done::<H>))
         .with_state(api)
 }
 
@@ -764,6 +984,72 @@ async fn attach_volume<H: Hypervisor>(
             .await
             .map_err(err)?;
     Ok(Json(TargetResp { target }))
+}
+async fn move_out<H: Hypervisor>(State(a): State<AgentApi<H>>, Json(q): Json<MoveReq>) -> R<Empty> {
+    let host = own(&a.cfg, &q.host)?;
+    a.expect(&q.vm, Expect::Leaving);
+    let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
+    a.hv.move_out(&host, &q.vm, &q.vols, &path)
+        .await
+        .map_err(err)?;
+    Ok(Json(Empty {}))
+}
+/// The saved memory of a VM moving out, streamed to the leader.
+async fn move_state<H: Hypervisor>(
+    State(a): State<AgentApi<H>>,
+    Json(q): Json<MoveReq>,
+) -> Result<axum::response::Response, ApiErr> {
+    own(&a.cfg, &q.host)?;
+    let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
+    let f = tokio::fs::File::open(&path)
+        .await
+        .map_err(|e| ApiErr::internal(format!("{}: {e}", path.display())))?;
+    let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(f));
+    Ok(axum::response::Response::new(body))
+}
+/// The saved memory of a VM moving in (the body), its [`MoveReq`] in the
+/// [`MOVE_HEADER`] header.
+async fn move_in<H: Hypervisor>(
+    State(a): State<AgentApi<H>>,
+    headers: axum::http::HeaderMap,
+    body: axum::body::Body,
+) -> R<Empty> {
+    use futures::TryStreamExt;
+    let q: MoveReq = headers
+        .get(MOVE_HEADER)
+        .and_then(|v| v.to_str().ok())
+        .and_then(|v| serde_json::from_str(v).ok())
+        .ok_or_else(|| ApiErr::internal(format!("move-in without a valid {MOVE_HEADER} header")))?;
+    let host = own(&a.cfg, &q.host)?;
+    a.expect(&q.vm, Expect::Arriving);
+    let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
+    let stream = Box::pin(body.into_data_stream().map_err(std::io::Error::other));
+    write_stream(&path, stream).await.map_err(err)?;
+    a.hv.move_in(&host, &q.vm, &q.vols, &path)
+        .await
+        .map_err(err)?;
+    Ok(Json(Empty {}))
+}
+/// The source takes a VM back from the saved memory it kept.
+async fn move_back<H: Hypervisor>(
+    State(a): State<AgentApi<H>>,
+    Json(q): Json<MoveReq>,
+) -> R<Empty> {
+    let host = own(&a.cfg, &q.host)?;
+    let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
+    a.hv.move_in(&host, &q.vm, &q.vols, &path)
+        .await
+        .map_err(err)?;
+    Ok(Json(Empty {}))
+}
+async fn move_done<H: Hypervisor>(
+    State(a): State<AgentApi<H>>,
+    Json(q): Json<MoveReq>,
+) -> R<Empty> {
+    let host = own(&a.cfg, &q.host)?;
+    let path = crate::libvirt::move_state_path(&a.cfg.state_file, &q.vm);
+    a.hv.move_done(&host, &q.vm, &path).await.map_err(err)?;
+    Ok(Json(Empty {}))
 }
 async fn detach_volume<H: Hypervisor>(
     State(a): State<AgentApi<H>>,

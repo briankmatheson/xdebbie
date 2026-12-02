@@ -106,6 +106,98 @@ pub trait Hypervisor: Send + Sync + 'static {
         let _ = (host, vol, att);
         async { Ok(()) }
     }
+    /// The source half of moving an abe-backed VM to another box (the
+    /// user's order, 2026-12-02: pause, sync, move the VM, move the fences,
+    /// unpause): pause it, flush its abe devices, save its memory to
+    /// `state` (the domain stops there), undefine it, then disconnect and
+    /// release every abe disk of it and every volume in `vols`, so the
+    /// destination can claim them. A failure before the save resumes it.
+    fn move_out(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        vols: &[Volume],
+        state: &std::path::Path,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (host, vm, vols, state);
+        async { bail!("this hypervisor cannot move abe-backed VMs between boxes") }
+    }
+    /// The destination half (and the source's way back): claim and connect
+    /// the VM's abe disks and `vols` here, define it, restore `state`
+    /// paused, then resume it. A failure before the restore undoes what it
+    /// did here (domain undefined, disks disconnected and released).
+    fn move_in(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        vols: &[Volume],
+        state: &std::path::Path,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (host, vm, vols, state);
+        async { bail!("this hypervisor cannot move abe-backed VMs between boxes") }
+    }
+    /// Move abe-backed `vm` from `src` to `dst` with its attached `vols`
+    /// (move_out there, the saved memory carried over, move_in here; back
+    /// on `src` if `dst` fails). Only the leader's dispatcher, which reaches
+    /// both boxes, can.
+    fn move_vm(
+        &self,
+        src: &Host,
+        dst: &Host,
+        vm: &Vm,
+        vols: &[Volume],
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (src, dst, vm, vols);
+        async { bail!("moving abe-backed VMs needs the dispatcher") }
+    }
+    /// After a move: what the source still keeps (its seed image, the
+    /// state file). Best effort.
+    fn move_done(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        state: &std::path::Path,
+    ) -> impl Future<Output = Result<()>> + Send {
+        let _ = (host, vm, state);
+        async { Ok(()) }
+    }
+}
+
+/// Where a box keeps the saved memory of a VM moving out or in: beside its
+/// state file, `moves/<vm id>.save`.
+pub fn move_state_path(state_file: &std::path::Path, vm: &Vm) -> std::path::PathBuf {
+    state_file
+        .parent()
+        .unwrap_or_else(|| std::path::Path::new("/var/lib/xdebbie"))
+        .join("moves")
+        .join(format!("{}.save", vm.id))
+}
+
+/// The saved domain XML made fit for `host`: the name it has there, and
+/// the seed image at `seed_path` (its pool's path on this box) in place of
+/// the source box's. Everything else (devices, their addresses) stays as
+/// saved, which the restore needs.
+pub fn move_xml(saved: &str, name: &str, seed_vol: &str, seed_path: Option<&str>) -> String {
+    let mut out = String::with_capacity(saved.len());
+    let mut named = false;
+    for line in saved.lines() {
+        let t = line.trim_start();
+        if !named && t.starts_with("<name>") && t.ends_with("</name>") {
+            let indent = &line[..line.len() - t.len()];
+            out.push_str(&format!("{indent}<name>{name}</name>"));
+            named = true;
+        } else if let (Some(path), true) = (
+            seed_path,
+            t.starts_with("<source file=") && t.contains(&format!("/{seed_vol}")),
+        ) {
+            let indent = &line[..line.len() - t.len()];
+            out.push_str(&format!("{indent}<source file='{path}'/>"));
+        } else {
+            out.push_str(line);
+        }
+        out.push('\n');
+    }
+    out
 }
 
 #[derive(Clone)]
@@ -590,6 +682,42 @@ impl Virsh {
                 ),
             )),
             Err(e) => Err(fail(Kind::Unreachable, None, format!("{e:#}"))),
+        }
+    }
+
+    /// Give `d`'s claim back to abe once this box has disconnected it (a
+    /// detach, a VM that moved away), so the next box takes it without an
+    /// approved takeover. Only when we hold it, and only against an abe
+    /// with `release` (>= 0.13); an older abe keeps the claim as before.
+    /// Never fails the caller: a claim left standing is logged.
+    pub async fn release_claim(&self, d: &Disk) {
+        match self.abe.has(&d.server, "release").await {
+            Ok(true) => {}
+            Ok(false) => return,
+            Err(e) => {
+                tracing::warn!(volume = %d.id, "releasing claim on {}: {e:#}", d.id);
+                return;
+            }
+        }
+        let me = self.guard.me.clone();
+        let cur = match self.abe.claim_get(&d.server, &d.id).await {
+            Ok(c) => c,
+            Err(e) => {
+                tracing::warn!(volume = %d.id, "releasing claim on {}: {e:#}", d.id);
+                return;
+            }
+        };
+        if cur.holder.as_deref() != Some(me.as_str()) {
+            return;
+        }
+        match self.abe.release(&d.server, &d.id, &me, cur.epoch).await {
+            Ok(true) => {
+                tracing::info!(volume = %d.id, epoch = cur.epoch + 1, "released claim on {}", d.id)
+            }
+            Ok(false) => {
+                tracing::warn!(volume = %d.id, "release of {} refused: the claim moved", d.id)
+            }
+            Err(e) => tracing::warn!(volume = %d.id, "releasing claim on {}: {e:#}", d.id),
         }
     }
 
@@ -1756,6 +1884,180 @@ impl Hypervisor for Virsh {
         Ok(target)
     }
 
+    async fn move_out(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        vols: &[Volume],
+        state: &std::path::Path,
+    ) -> Result<()> {
+        if !uri_is_local(&host.uri) {
+            bail!("moving VMs off remote host {} is not supported", host.name);
+        }
+        let d = vm.domain_ref();
+        let disks: Vec<Disk> = vm
+            .disks
+            .iter()
+            .cloned()
+            .chain(vols.iter().map(|v| v.disk()))
+            .collect();
+        if let Some(dir) = state.parent() {
+            tokio::fs::create_dir_all(dir).await?;
+        }
+        let _ = tokio::fs::remove_file(state).await;
+        // 1. pause
+        match self.run(&host.uri, &["suspend", &d]).await {
+            Ok(_) => {}
+            Err(e) if e.to_string().contains("not running") => {}
+            Err(e) => return Err(e.context(format!("pausing {}", vm.spec.name))),
+        }
+        tracing::info!(vm = %vm.spec.name, "move: paused");
+        // 2. sync: what the paused guest wrote is on its way to abe; flush
+        // every abe device it has so it is there before anything moves.
+        let flushed = async {
+            for disk in &disks {
+                let dev = disk.dev_path();
+                let out = tokio::process::Command::new("blockdev")
+                    .args(["--flushbufs", &dev])
+                    .output()
+                    .await
+                    .with_context(|| format!("blockdev --flushbufs {dev}"))?;
+                if !out.status.success() {
+                    bail!(
+                        "blockdev --flushbufs {dev}: {}",
+                        String::from_utf8_lossy(&out.stderr).trim()
+                    );
+                }
+            }
+            Ok(())
+        }
+        .await;
+        // 3. save its memory; the domain stops
+        let saved = match flushed {
+            Ok(()) => self
+                .run(&host.uri, &["save", &d, p(state), "--paused"])
+                .await
+                .map(drop),
+            Err(e) => Err(e),
+        };
+        if let Err(e) = saved {
+            let _ = self.run(&host.uri, &["resume", &d]).await;
+            let _ = tokio::fs::remove_file(state).await;
+            return Err(e.context(format!("saving {} (resumed it here)", vm.spec.name)));
+        }
+        tracing::info!(vm = %vm.spec.name, state = %state.display(), "move: synced and saved");
+        self.run(&host.uri, &["undefine", &d, "--nvram"])
+            .await
+            .with_context(|| format!("undefining {}", vm.spec.name))?;
+        // 4a. the source's half of moving the fences
+        for disk in &disks {
+            self.nvme
+                .disconnect(disk.nqn())
+                .await
+                .with_context(|| format!("disconnecting {}", disk.id))?;
+            self.guard.forget(&disk.id);
+            self.release_claim(disk).await;
+        }
+        tracing::info!(vm = %vm.spec.name, disks = disks.len(), "move: disconnected and released");
+        Ok(())
+    }
+
+    async fn move_in(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        vols: &[Volume],
+        state: &std::path::Path,
+    ) -> Result<()> {
+        if !uri_is_local(&host.uri) {
+            bail!("moving VMs onto remote host {} is not supported", host.name);
+        }
+        let d = vm.domain_ref();
+        let r = async {
+            // 4b. move the fences: claim and connect every abe disk here
+            // (provision does the VM's own, then defines the domain)
+            self.provision(host, vm).await?;
+            for v in vols {
+                let mut disk = v.disk();
+                let what = format!("volume {} of vm {}", v.id, vm.spec.name);
+                self.claim_connect(&mut disk, Some(vm), &what).await?;
+                self.nvme
+                    .wait_dev(&disk, std::time::Duration::from_secs(15))
+                    .await?;
+            }
+            let saved = self
+                .run(
+                    &host.uri,
+                    &["save-image-dumpxml", p(state), "--security-info"],
+                )
+                .await?;
+            let seed = Self::seed_vol(vm);
+            let seed_path = self
+                .run(
+                    &host.uri,
+                    &["vol-path", "--pool", &host.storage_pool, &seed],
+                )
+                .await
+                .ok()
+                .map(|s| s.trim().to_string());
+            let xml = move_xml(
+                &saved,
+                &vm.system_name(&host.name),
+                &seed,
+                seed_path.as_deref(),
+            );
+            let f = tempfile::Builder::new().suffix(".xml").tempfile()?;
+            tokio::fs::write(f.path(), xml).await?;
+            self.run(
+                &host.uri,
+                &["restore", p(state), "--xml", p(f.path()), "--paused"],
+            )
+            .await?;
+            anyhow::Ok(())
+        }
+        .await;
+        if let Err(e) = r {
+            // Nothing runs here yet: undo, so the source can take it back.
+            if self.state(host, vm).await.ok().flatten() == Some(DomState::Off) {
+                let _ = self.run(&host.uri, &["undefine", &d, "--nvram"]).await;
+            }
+            for disk in vm
+                .disks
+                .iter()
+                .cloned()
+                .chain(vols.iter().map(|v| v.disk()))
+            {
+                if self.nvme.disconnect(disk.nqn()).await.is_ok() {
+                    self.guard.forget(&disk.id);
+                    self.release_claim(&disk).await;
+                }
+            }
+            return Err(e.context(format!("moving {} in", vm.spec.name)));
+        }
+        tracing::info!(vm = %vm.spec.name, host = %host.name, "move: fences moved, restored paused");
+        // 5. unpause
+        self.run(&host.uri, &["resume", &d])
+            .await
+            .with_context(|| format!("resuming {} (it is here, paused)", vm.spec.name))?;
+        let _ = tokio::fs::remove_file(state).await;
+        tracing::info!(vm = %vm.spec.name, host = %host.name, "move: running");
+        Ok(())
+    }
+
+    async fn move_done(&self, host: &Host, vm: &Vm, state: &std::path::Path) -> Result<()> {
+        let _ = tokio::fs::remove_file(state).await;
+        let seed = Self::seed_vol(vm);
+        if self.vol_exists(host, &seed).await {
+            let _ = self
+                .run(
+                    &host.uri,
+                    &["vol-delete", "--pool", &host.storage_pool, &seed],
+                )
+                .await;
+        }
+        Ok(())
+    }
+
     async fn detach_volume(&self, host: &Host, vol: &Volume, att: &Attachment) -> Result<()> {
         size_sync::forget(&vol.id);
         if !uri_is_local(&host.uri) {
@@ -1778,6 +2080,8 @@ impl Hypervisor for Virsh {
         }
         self.nvme.disconnect(vol.disk().nqn()).await?;
         self.guard.forget(&vol.id);
+        // Let the box its next VM is on take it (abe >= 0.13).
+        self.release_claim(&vol.disk()).await;
         Ok(())
     }
 
@@ -1855,6 +2159,29 @@ impl Hypervisor for Virsh {
                 .await;
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod move_tests {
+    use super::move_xml;
+
+    #[test]
+    fn renames_and_repoints_the_seed_only() {
+        let saved = "<domain type='kvm'>\n  <name>w10-md-simplyaviary-AAAA</name>\n  <uuid>u</uuid>\n    <disk type='file' device='cdrom'>\n      <source file='/srv/pool/vm1-seed.iso'/>\n    </disk>\n    <disk type='block' device='disk'>\n      <source dev='/dev/disk/by-id/nvme-uuid.x'/>\n    </disk>\n</domain>\n";
+        let out = move_xml(
+            saved,
+            "w10-md-timesink-AAAA",
+            "vm1-seed.iso",
+            Some("/var/lib/pool/vm1-seed.iso"),
+        );
+        assert!(out.contains("  <name>w10-md-timesink-AAAA</name>"));
+        assert!(out.contains("      <source file='/var/lib/pool/vm1-seed.iso'/>"));
+        assert!(out.contains("<source dev='/dev/disk/by-id/nvme-uuid.x'/>"));
+        assert!(!out.contains("simplyaviary"));
+        // no seed path known: the seed line stays
+        let keep = move_xml(saved, "n", "vm1-seed.iso", None);
+        assert!(keep.contains("/srv/pool/vm1-seed.iso"));
     }
 }
 

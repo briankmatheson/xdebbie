@@ -7,6 +7,25 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.0] - 2026-12-02
+
+### Added
+- abe-backed VMs move between boxes (`xdctl vm migrate`, `xdctl host
+  drain`): pause, sync (flush every abe device), move the VM (its memory
+  saved and streamed through the leader), move the fences (the source
+  releases each claim, the destination claims and connects), unpause
+  (restore paused, resume). Attached volumes go with it. If the
+  destination fails, the source takes the VM back. Before, they were
+  refused ("live migration of abe-backed VMs is not supported yet").
+  Needs abe >= 0.13 on the boxes that export the disks.
+
+### Fixed
+- Detaching a volume gives its abe claim back (abe >= 0.13, `POST
+  /claim/ID/release`), so the box the volume goes to next can claim it.
+  Before, the box it left kept the claim and every other box was refused
+  until two admins approved a takeover: a Kubernetes pod on an abe volume
+  could not follow a drain to a VM on another box.
+
 ## [0.26.0] - 2026-12-01
 
 ### Added
