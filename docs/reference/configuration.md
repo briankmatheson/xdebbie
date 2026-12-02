@@ -31,7 +31,7 @@ Rules that apply to the whole file:
   carries over `advertise_url`, the three one-endpoint token files,
   `tls_cert`, `tls_key`, `ca_url`, `enable_discovery`, `multicast_addr`,
   `discovery_accept_unsigned`, `policy`, `reconcile_interval_secs`,
-  `host_stale_secs`, `max_vms_per_box`, `api_overrides_configfile`, `volume_group`,
+  `host_stale_secs`, `abe_sign_timeout_secs`, `max_vms_per_box`, `api_overrides_configfile`, `volume_group`,
   `thin_pool` and the `[network]`, `[mesh]`, `[clients]` and `[[hosts]]`
   tables. Each kept value goes on its own line in its own section, under
   that section's comments. A kept value that differs from the new file's
@@ -66,6 +66,7 @@ Rules that apply to the whole file:
 | `policy` | `"spread"` or `"pack"` | `"spread"` | `"spread"` | Placement policy. `spread` prefers the emptiest host; `pack` the fullest. |
 | `reconcile_interval_secs` | integer | `5` | commented out | Seconds between reconcile passes on the leader. |
 | `host_stale_secs` | integer | `60` | commented out | A host not reached for this long is unhealthy and gets no new VMs. |
+| `abe_sign_timeout_secs` | integer | `3` | commented out | How long a box that does not lead waits for the leader to sign an abe request before sending it unsigned ([Leader-signed requests](../storage/abe.md#leader-signed-requests)). Every abe call on a follower waits on it. |
 | `max_vms_per_box` | integer | `250` | commented out | Hard cap on VMs per box: placement and migration refuse a box that runs this many (`vm cap per box`). Must fit `[network] box_share_prefix` (250 fits a /24). |
 | `virsh` | string | `"virsh"` | commented out | The `virsh` binary. |
 | `nvme` | string | `"nvme"` | commented out | The `nvme` binary, for ABE disks. |

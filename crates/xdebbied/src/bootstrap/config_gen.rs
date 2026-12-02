@@ -317,6 +317,11 @@ fn cluster_block() -> Block {
         "unheard this long: no new VMs",
     ));
     lines.push(default(
+        "abe_sign_timeout_secs",
+        "3",
+        "follower waits this for a signature",
+    ));
+    lines.push(default(
         "max_vms_per_box",
         "250",
         "hard cap; must fit box_share_prefix",
@@ -891,6 +896,7 @@ const KEEP_SCALARS: &[&str] = &[
     "policy",
     "reconcile_interval_secs",
     "host_stale_secs",
+    "abe_sign_timeout_secs",
     "max_vms_per_box",
     "api_overrides_configfile",
     "volume_group",

@@ -331,9 +331,7 @@ impl Client {
         body: Option<Vec<u8>>,
     ) -> Result<reqwest::RequestBuilder> {
         let bytes = body.as_deref().unwrap_or_default();
-        let sig = crate::abe_sign::headers(method.as_str(), url, bytes)
-            .await
-            .with_context(|| format!("signing {method} {url}"))?;
+        let sig = crate::abe_sign::headers(method.as_str(), url, bytes).await;
         let mut r = self.http.request(method, url);
         for (k, v) in sig {
             r = r.header(k, v);

@@ -76,6 +76,7 @@ multicast_addr = "239.0.0.42:23442"  # group:port, TTL 1
 policy = "spread"
 reconcile_interval_secs = 5         # seconds between passes
 host_stale_secs = 60                # unheard this long: no new VMs
+# abe_sign_timeout_secs = 3         # follower waits this for a signature
 # max_vms_per_box = 250             # hard cap; must fit box_share_prefix
 # Three API calls save what they set beside state_file: settings.json
 # (PUT /v1/settings: enable_discovery, [network] mesh_routed),

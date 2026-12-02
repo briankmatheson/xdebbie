@@ -609,6 +609,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             leadership.clone(),
             cfg.http_client(std::time::Duration::from_secs(10)),
             token.clone(),
+            std::time::Duration::from_secs(cfg.abe_sign_timeout_secs.max(1)),
         ) {
             Ok(s) => {
                 let _ = abe_sign::SIGNER.set(s);
