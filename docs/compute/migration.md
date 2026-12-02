@@ -16,11 +16,34 @@ For a live migration between two hosts:
   example
   `sudo ufw allow in on wg-flock proto tcp from 10.22.0.0/16 to any port 49152:49215 comment 'libvirt migration'`.
 
-It does not work for:
+It does not work for VMs on LVM disks, between boxes: the destination's
+disks are made from the source box, so they end up on the wrong one and the
+migration fails.
 
-- VMs with `--storage abe`: refused;
-- VMs on LVM disks, between boxes: the destination's disks are made from
-  the source box, so they end up on the wrong one and the migration fails.
+## abe-backed VMs
+
+A VM with `--storage abe` (and any volume attached to it) moves between
+boxes in five steps, the same `xdctl vm migrate` and `xdctl host drain`:
+
+1. **pause** it on the source (`virsh suspend`);
+2. **sync**: flush every abe device it has, so what it wrote is on abe;
+3. **move the VM**: save its memory (`virsh save --paused`; the domain
+   stops and is undefined there) and stream it through the leader to the
+   destination, into `moves/VM_ID.save` beside `state_file`;
+4. **move the fences**: the source disconnects every abe disk and
+   volume and gives its claim back (abe >= 0.13, `POST
+   /claim/ID/release`); the destination claims each one and connects it,
+   then defines the VM;
+5. **unpause**: the destination restores the saved memory paused, under
+   its own domain name and seed image, and resumes it.
+
+The VM is paused from step 1 to step 5: about as long as saving, sending
+and restoring its memory takes. Nothing needs both boxes connected to a
+volume at once, so abe's fence never admits two. If the destination fails
+at any step, it undoes what it did there and the source takes the VM back
+from the copy of its memory it kept. Both boxes need abe >= 0.13 for the
+claims to move without an approved takeover; with an older abe the
+destination's claim is refused and the VM goes back.
 
 ## Drain a host
 
@@ -96,8 +119,8 @@ a host dies, so it is worth using when it has not.
   it and drain again, or delete it.
 - If the migration fails with a connection error, then TCP 49152-49215 is
   closed between the hosts, or they cannot resolve each other.
-- If it says *live migration of abe-backed VMs is not supported yet*, then
-  it is not.
+- If an abe-backed move says *claim refused*, then the source's abe is
+  older than 0.13 (no release): the VM went back to the source.
 - If it says *destination NAME did not open its MAC fence*, then the
   leader could not reach the destination's daemon; nothing was moved.
 

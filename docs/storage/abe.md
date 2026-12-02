@@ -8,7 +8,8 @@ abe exports LVM volumes over NVMe/TCP. A VM created with `--storage abe`
 gets its disks from the abe of the host it is scheduled on, so I/O stays
 local, but they are ordinary NVMe-oF subsystems, which another host could
 attach. That is the storage half of moving VMs without copying disks.
-Live migration of abe-backed VMs is not supported yet: it is refused.
+abe-backed VMs move between boxes by pause, sync, move, move the fences,
+unpause ([Migration](../compute/migration.md#abe-backed-vms)).
 
 ## What you need
 
@@ -308,8 +309,9 @@ hosts without abe.
   `tls: ...`.
 - If you see `tls: invalid peer certificate: UnknownIssuer`, then abe's
   `ABE_TLS_CA` is not the cluster CA.
-- If you see *live migration of abe-backed VMs is not supported yet*, then
-  that is true. Delete and re-create, or let Cluster API replace the node.
+- If a move of an abe-backed VM fails with *claim refused*, then the abe
+  holding its disks is older than 0.13 (no claim release); the VM is back
+  on the box it left.
 
 ## Reference
 

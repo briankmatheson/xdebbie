@@ -456,6 +456,39 @@ impl Client {
         Ok(ClaimOutcome::Won(e, c))
     }
 
+    /// Give back our claim on `id` (abe >= 0.13, feature `release`): only
+    /// the holder, at `expect_epoch`. 409 (someone else holds it, or the
+    /// epoch moved) is an answer, `Ok(false)`, not an error.
+    pub async fn release(
+        &self,
+        base: &str,
+        id: &str,
+        holder: &str,
+        expect_epoch: u64,
+    ) -> Result<bool> {
+        let url = Self::url(base, &format!("/claim/{id}/release"));
+        let r = self
+            .http
+            .post(&url)
+            .json(&serde_json::json!({"holder": holder, "expect_epoch": expect_epoch}))
+            .send()
+            .await
+            .map_err(Self::send_error)
+            .with_context(|| format!("POST {url}"))?;
+        let st = r.status();
+        if st == reqwest::StatusCode::CONFLICT {
+            return Ok(false);
+        }
+        if !st.is_success() {
+            return Err(AbeHttpError {
+                status: st.as_u16(),
+                body: r.text().await.unwrap_or_default(),
+            })
+            .with_context(|| format!("abe {base}: release {id}"));
+        }
+        Ok(true)
+    }
+
     /// The base volume for `image` (made raw, no fio, `bytes` big), the
     /// same one every time. Exported while unsealed; `port` empty once
     /// sealed.
