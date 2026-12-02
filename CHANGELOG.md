@@ -7,6 +7,22 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.0] - 2026-12-02
+
+### Added
+- Election terms: each leadership is a number and a UUID. A box makes a
+  UUID when it starts an election; the winner's term is that UUID and one
+  more than any number it has seen. Heartbeats carry it, followers take it,
+  `xdctl leader` and `GET /v1/leader` show it, and `term.json` beside
+  `state_file` keeps the highest number across restarts. Two leaders that
+  meet settle by score as before; the one that stays takes a newer term.
+- Every abe request is signed by the leader in its term (abe >= 0.14 with
+  `ABE_LEADER=log` or `require` checks it; other abes ignore the headers).
+  Followers get their requests signed through the leader
+  (`POST /v1/abe/sign`), which refuses once it no longer leads. The leader
+  names itself to every abe (`POST /leader`). docs/storage/abe.md,
+  "Leader-signed requests", has the switch-over.
+
 ## [0.27.2] - 2026-12-02
 
 ### Changed

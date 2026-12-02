@@ -22,6 +22,8 @@ use crate::{
 pub struct Leadership {
     me: LeaderRef,
     cluster: Option<Cluster>,
+    /// A standalone box's own term (it leads alone).
+    alone: Option<xdebbie_core::Term>,
 }
 
 #[derive(Clone)]
@@ -40,6 +42,21 @@ impl Leadership {
                 api_url: api_url.into(),
             },
             cluster: None,
+            alone: None,
+        }
+    }
+
+    /// A standalone box leads in its own term (see [`standalone_term`]).
+    pub fn with_term(mut self, t: xdebbie_core::Term) -> Self {
+        self.alone = Some(t);
+        self
+    }
+
+    /// The term this box leads or follows in (`None` mid-election).
+    pub async fn term(&self) -> Option<xdebbie_core::Term> {
+        match &self.cluster {
+            None => self.alone.clone(),
+            Some(c) => c.election.read().await.term().cloned(),
         }
     }
 
@@ -59,6 +76,7 @@ impl Leadership {
                 election: engine.election(),
                 peers: engine.peers(),
             }),
+            alone: None,
         }
     }
 
@@ -72,6 +90,7 @@ impl Leadership {
         Self {
             me,
             cluster: Some(Cluster { election, peers }),
+            alone: None,
         }
     }
 
@@ -144,6 +163,7 @@ impl Leadership {
                 is_leader: true,
                 leader: Some(self.me.clone()),
                 peers: 0,
+                term: self.alone.clone(),
             };
         };
         let state = c.election.read().await.state();
@@ -159,6 +179,7 @@ impl Leadership {
             is_leader: state == ElectionState::Leader,
             leader: self.leader().await,
             peers: c.peers.read().await.peers().count(),
+            term: c.election.read().await.term().cloned(),
         }
     }
 

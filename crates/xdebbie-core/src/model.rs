@@ -782,6 +782,25 @@ pub struct LeaderStatus {
     pub leader: Option<LeaderRef>,
     /// Peers this box currently sees (excluding itself).
     pub peers: usize,
+    /// The leader's term, as this box knows it (absent from daemons
+    /// before 0.28, and while nobody leads).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub term: Option<Term>,
+}
+
+/// An election term: ordered by `number` (one more than any its winner had
+/// seen); `id` is the UUID the winner made for that election. abe (>= 0.14,
+/// `ABE_LEADER`) follows one term at a time and refuses older ones.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Term {
+    pub number: u64,
+    pub id: Uuid,
+}
+
+impl std::fmt::Display for Term {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        write!(f, "{}/{}", self.number, self.id)
+    }
 }
 
 /// `GET /v1/token`: which bearer tokens this box accepts, by fingerprint

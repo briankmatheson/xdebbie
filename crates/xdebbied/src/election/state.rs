@@ -4,6 +4,7 @@ use std::time::Duration;
 // the simulated-LAN tests (discovery/sim.rs).
 use tokio::time::Instant;
 use uuid::Uuid;
+use xdebbie_core::Term;
 
 /// Election state for the Bully algorithm
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,6 +52,16 @@ pub struct ElectionStateMachine {
     votes_received: std::collections::HashSet<Uuid>,
     /// Sequence number for messages
     sequence: u64,
+    /// The term this box leads in, or follows its leader in.
+    term: Option<Term>,
+    /// The UUID this box made when it last started an election: its term's
+    /// id if it wins.
+    candidate: Option<Uuid>,
+    /// The highest term number this box has seen (its own included). A
+    /// new term is one more; kept in `term_file` so a restart never goes
+    /// back.
+    max_seen: u64,
+    term_file: Option<std::path::PathBuf>,
 }
 
 impl ElectionStateMachine {
@@ -66,7 +77,72 @@ impl ElectionStateMachine {
             heartbeat_timeout,
             votes_received: std::collections::HashSet::new(),
             sequence: 0,
+            term: None,
+            candidate: None,
+            max_seen: 0,
+            term_file: None,
         }
+    }
+
+    /// Keep the highest term number seen in `path` (read now, written on
+    /// every rise). A file that does not parse is an error: starting from 0
+    /// could reuse a term abe already follows.
+    pub fn set_term_file(&mut self, path: std::path::PathBuf) -> anyhow::Result<()> {
+        match std::fs::read_to_string(&path) {
+            Ok(s) => {
+                let v: serde_json::Value = serde_json::from_str(&s).map_err(|e| {
+                    anyhow::anyhow!("{}: {e} (move it aside to start over)", path.display())
+                })?;
+                self.max_seen = v["max_seen"].as_u64().ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "{}: no max_seen (move it aside to start over)",
+                        path.display()
+                    )
+                })?;
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => anyhow::bail!("{}: {e}", path.display()),
+        }
+        self.term_file = Some(path);
+        Ok(())
+    }
+
+    /// The term this box leads or follows in.
+    pub fn term(&self) -> Option<&Term> {
+        self.term.as_ref()
+    }
+
+    #[cfg(test)]
+    pub fn max_seen(&self) -> u64 {
+        self.max_seen
+    }
+
+    /// A term number heard of: never make one at or below it.
+    fn seen(&mut self, n: u64) {
+        if n <= self.max_seen {
+            return;
+        }
+        self.max_seen = n;
+        if let Some(p) = &self.term_file {
+            let tmp = p.with_extension("json.tmp");
+            let r = std::fs::write(&tmp, format!("{{\"max_seen\":{n}}}\n"))
+                .and_then(|_| std::fs::rename(&tmp, p));
+            if let Err(e) = r {
+                tracing::error!(file = %p.display(), "keeping the highest term ({n}): {e}");
+            }
+        }
+    }
+
+    /// Take a new term: one more than any seen, with the UUID made when
+    /// this box started its election (or a new one).
+    fn new_term(&mut self) {
+        let t = Term {
+            number: self.max_seen + 1,
+            id: self.candidate.take().unwrap_or_else(Uuid::new_v4),
+        };
+        self.seen(t.number);
+        tracing::info!(term = %t, "leading in term {t}");
+        self.term = Some(t);
     }
 
     pub fn state(&self) -> ElectionState {
@@ -109,13 +185,17 @@ impl ElectionStateMachine {
         self.transition(ElectionState::Follower);
     }
 
-    /// Start an election
+    /// Start an election: this box's UUID for it, the term's id if it wins.
     pub fn start_election(&mut self) {
+        self.candidate = Some(Uuid::new_v4());
         self.transition(ElectionState::Election);
     }
 
-    /// Become leader
+    /// Become leader, in a new term (already leading: the same one).
     pub fn become_leader(&mut self) {
+        if self.state != ElectionState::Leader {
+            self.new_term();
+        }
         self.current_leader = Some(self.node_id);
         self.transition(ElectionState::Leader);
     }
@@ -124,13 +204,41 @@ impl ElectionStateMachine {
     pub fn step_down(&mut self) {
         if self.state == ElectionState::Leader {
             self.current_leader = None;
+            self.term = None;
             self.transition(ElectionState::Follower);
         }
     }
 
-    /// Received a heartbeat from a leader
+    /// Received a heartbeat from a leader without a term (a daemon
+    /// before 0.28; tests).
+    #[cfg(test)]
     pub fn received_leader_heartbeat(&mut self, leader_id: Uuid, leader_score: f64) {
+        self.received_leader_heartbeat_in(leader_id, leader_score, None)
+    }
+
+    /// Received a heartbeat from a leader, with its term.
+    pub fn received_leader_heartbeat_in(
+        &mut self,
+        leader_id: Uuid,
+        leader_score: f64,
+        term: Option<Term>,
+    ) {
         self.last_leader_heartbeat = Some(Instant::now());
+        if let Some(t) = &term {
+            let ours = self.term.as_ref().map_or(0, |o| o.number);
+            self.seen(t.number);
+            // Two leaders (a partition healed): whoever wins on score below
+            // stays, but abe may already follow the other's term. Take one
+            // above both, so the winner's is the newest.
+            if self.state == ElectionState::Leader
+                && leader_id != self.node_id
+                && t.number >= ours
+                && !self.outranked_by(leader_score, leader_id)
+            {
+                tracing::warn!(other = %leader_id, their = %t, "another leader in term {t}: staying, in a newer term");
+                self.new_term();
+            }
+        }
 
         // If we see a higher-scored leader, follow them
         if leader_score > self.score || (leader_score == self.score && leader_id > self.node_id) {
@@ -141,6 +249,9 @@ impl ElectionStateMachine {
                     leader_score
                 );
                 self.current_leader = Some(leader_id);
+            }
+            if term.is_some() {
+                self.term = term;
             }
 
             if self.state != ElectionState::Follower {
@@ -259,6 +370,20 @@ impl ElectionStateMachine {
         self.state == ElectionState::Election
             && self.state_entered.elapsed() > self.election_timeout
     }
+}
+
+/// Where a box keeps the highest term it has seen: beside its state file.
+pub fn term_file(state_file: &std::path::Path) -> std::path::PathBuf {
+    state_file.with_file_name("term.json")
+}
+
+/// A box that leads alone (no discovery engine): a new term from its term
+/// file, kept there.
+pub fn standalone_term(path: std::path::PathBuf) -> anyhow::Result<Term> {
+    let mut sm = ElectionStateMachine::new(Uuid::new_v4(), Duration::ZERO, Duration::ZERO);
+    sm.set_term_file(path)?;
+    sm.become_leader();
+    Ok(sm.term().cloned().expect("a leader has a term"))
 }
 
 #[cfg(test)]
@@ -431,5 +556,91 @@ mod tests {
         let mut c = sm(1);
         let a = c.next_sequence();
         assert!(c.next_sequence() > a);
+    }
+
+    fn term_of(sm: &ElectionStateMachine) -> Term {
+        sm.term().cloned().expect("a term")
+    }
+
+    #[test]
+    fn a_leader_takes_a_term_above_any_seen_with_its_own_uuid() {
+        let mut a = sm(5);
+        a.activate();
+        a.start_election();
+        let made = a.candidate.unwrap();
+        a.become_leader();
+        let t = term_of(&a);
+        assert_eq!((t.number, t.id), (1, made));
+        // leading on: the same term
+        a.become_leader();
+        assert_eq!(term_of(&a), t);
+
+        // a follower adopts the leader's term and remembers the number
+        let mut b = sm(1);
+        b.activate();
+        let big = Term {
+            number: 41,
+            id: Uuid::new_v4(),
+        };
+        b.received_leader_heartbeat_in(id(5), 1e6, Some(big.clone()));
+        assert_eq!(term_of(&b), big);
+        assert_eq!(b.max_seen(), 41);
+        // when it leads later, its term is newer than anything it saw
+        b.start_election();
+        b.become_leader();
+        assert_eq!(term_of(&b).number, 42);
+        assert_ne!(term_of(&b).id, big.id);
+        // stepping down drops it
+        b.step_down();
+        assert_eq!(b.term(), None);
+    }
+
+    #[test]
+    fn two_leaders_meet_the_winner_takes_a_newer_term() {
+        // a outranks b; both led alone (a partition) and b got further
+        let (mut a, mut b) = (sm(9), sm(1));
+        for x in [&mut a, &mut b] {
+            x.activate();
+            x.start_election();
+            x.become_leader();
+        }
+        let tb = Term {
+            number: 7,
+            id: term_of(&b).id,
+        };
+        b.term = Some(tb.clone());
+        // a hears b: stays leader, in a term above b's
+        a.received_leader_heartbeat_in(id(1), b.score, Some(tb.clone()));
+        assert!(a.is_leader());
+        assert_eq!(term_of(&a).number, 8);
+        // b hears a: follows it, in a's term
+        let ta = term_of(&a);
+        b.received_leader_heartbeat_in(id(9), 1e9, Some(ta.clone()));
+        assert!(!b.is_leader());
+        assert_eq!(term_of(&b), ta);
+    }
+
+    #[test]
+    fn the_highest_term_survives_a_restart() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = term_file(&dir.path().join("state.json"));
+        assert_eq!(standalone_term(f.clone()).unwrap().number, 1);
+        assert_eq!(standalone_term(f.clone()).unwrap().number, 2);
+        let mut c = sm(3);
+        c.set_term_file(f.clone()).unwrap();
+        assert_eq!(c.max_seen(), 2);
+        c.received_leader_heartbeat_in(
+            id(9),
+            1e9,
+            Some(Term {
+                number: 10,
+                id: Uuid::new_v4(),
+            }),
+        );
+        assert_eq!(standalone_term(f.clone()).unwrap().number, 11);
+        // a file that does not parse is not quietly read as 0
+        std::fs::write(&f, "{").unwrap();
+        let e = standalone_term(f).unwrap_err().to_string();
+        assert!(e.contains("move it aside"), "{e}");
     }
 }
