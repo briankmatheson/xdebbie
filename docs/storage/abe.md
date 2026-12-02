@@ -244,6 +244,37 @@ another box holds is never taken without an approved retry, and
 controllers this box does not use are dropped:
 [Fenced volumes](fenced-volumes.md).
 
+## Leader-signed requests
+
+abe 0.14 and later can answer only the cluster's current leader
+(`ABE_LEADER` in `/etc/default/abe`; abe's docs/reference.md, `/leader`).
+xdebbied 0.28 and later works with it:
+
+- **Every abe request is signed** with the leader's key (the box's
+  `tls_key`, P-256 as `xdebbied bootstrap` makes it), in the leader's
+  [term](../compute/leader.md#terms). A box that does not lead asks the
+  leader to sign (`POST /v1/abe/sign`, cluster token only); a box that no
+  longer leads refuses, so a deposed leader's term never reaches abe again.
+  Mid-election nothing is signed, and nothing moves a fence until a leader
+  does.
+- **The leader names itself to every abe** in its store (`POST /leader`
+  with its certificate and term) within 10 seconds of taking office, and
+  again whenever its term changes. abe keeps the newest term it has been
+  given and refuses older ones.
+
+To switch an abe over, after every box runs xdebbied 0.28:
+
+1. Set `ABE_LEADER=log` in the abe host's `/etc/default/abe` and
+   `sudo systemctl restart abe`. Within 10 seconds the leader logs
+   `abe follows term N`. abe still answers everything, and logs a WARN
+   line `ABE_LEADER=log: would refuse ...` for each request `require`
+   would refuse.
+2. When the abe log has no such lines for a while (`journalctl -u abe |
+   grep "would refuse"`), set `ABE_LEADER=require` and restart abe.
+
+`ABE_LEADER=none` (abe's default) is abe on its own: it ignores the
+signatures and answers any box with a cluster certificate, as before.
+
 ## Addresses
 
 `ABE_ADVERTISE` ends up in `traddr`, so every host that may attach the

@@ -21,11 +21,13 @@ xdctl leader
 ```text
 asked   box0.example.org (https://box0.example.org:23443)  [follower, 2 peers]
 leader  box1.example.org (https://box1.example.org:23443)
+term    12/4c0e8f2a-6d1b-4f7e-9a53-1f0b2c3d4e5f
 ```
 
 `GET /v1/leader` gives the same as JSON: `this`, `state` (`standalone`,
 `follower`, `election` or `leader`), `is_leader`, `leader` (`null` during
-an election) and `peers`.
+an election), `peers` and `term` (0.28 and later; absent while nobody
+leads).
 
 ## What the leader does
 
@@ -82,6 +84,22 @@ The score:
 State outweighs everything else, so the box that holds the cluster's VMs
 leads, even straight after a restart, and an empty box only ever leads an
 empty cluster.
+
+### Terms
+
+Each leadership is a *term* (0.28 and later): a number and a UUID. A box
+makes a UUID when it starts an election; when it wins, its term is that
+UUID and one more than the highest term number it has seen. The leader's
+heartbeats carry its term and followers take it, so every box knows the
+current one (`xdctl leader`, `GET /v1/leader`). Each box keeps the highest
+number it has seen in `term.json` beside `state_file`, so a restart never
+reuses one; a `term.json` that does not parse stops the daemon (move it
+aside to start over).
+
+Two leaders that meet (a partition healed) settle by score as before, and
+the one that stays takes a term above both, so its term is the newest
+anywhere. abe uses terms to answer only the current leader:
+[Leader-signed requests](../storage/abe.md#leader-signed-requests).
 
 ## Followers keep up
 
@@ -169,7 +187,9 @@ gone for good, remove its host (`xdctl host rm NAME`, after draining or
 deleting its VMs).
 
 The [MAC fence](../network/mesh.md#the-mac-fence) keeps a copy of a VM
-started by mistake off the overlay, as a second line.
+started by mistake off the overlay, as a second line. With abe set to
+`ABE_LEADER=require`, abe itself refuses whichever leader's term is older:
+[Leader-signed requests](../storage/abe.md#leader-signed-requests).
 
 ## Testing churn
 

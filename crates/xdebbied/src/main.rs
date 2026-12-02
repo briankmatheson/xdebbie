@@ -2,6 +2,7 @@
 //! xdebbied — a small VM scheduler and lifecycle manager for libvirt hosts.
 
 mod abe;
+mod abe_sign;
 mod agent;
 mod api;
 mod bootstrap;
@@ -599,6 +600,29 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         tokens: token.clone(),
         me_url: api_url.clone(),
     };
+    // Sign every abe request as the leader (abe >= 0.14, ABE_LEADER), and
+    // name the leader to every abe while this box leads.
+    if let (Some(c), Some(k)) = (&cfg.tls_cert, &cfg.tls_key) {
+        match abe_sign::Signer::load(
+            c,
+            k,
+            leadership.clone(),
+            cfg.http_client(std::time::Duration::from_secs(10)),
+            token.clone(),
+        ) {
+            Ok(s) => {
+                let _ = abe_sign::SIGNER.set(s);
+                tokio::spawn(abe_sign::register_loop(
+                    store.clone(),
+                    leadership.clone(),
+                    cfg.http_client(std::time::Duration::from_secs(10)),
+                ));
+            }
+            Err(e) => tracing::warn!(
+                "abe requests go unsigned (an abe with ABE_LEADER=require will refuse them): {e:#}"
+            ),
+        }
+    }
     let app = api::router(api::App {
         store,
         cfg: cfg.clone(),

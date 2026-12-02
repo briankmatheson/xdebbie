@@ -112,6 +112,7 @@ impl ElectionStateMachine {
         self.term.as_ref()
     }
 
+    #[cfg(test)]
     pub fn max_seen(&self) -> u64 {
         self.max_seen
     }

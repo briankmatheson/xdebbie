@@ -321,6 +321,31 @@ impl Client {
         format!("{}{}", base.trim_end_matches('/'), path)
     }
 
+    /// A request to abe, signed as the leader when this box has a signer
+    /// (abe >= 0.14 with `ABE_LEADER`; others ignore the headers). A JSON
+    /// `body` is sent as is: the signature covers its exact bytes.
+    async fn request(
+        &self,
+        method: reqwest::Method,
+        url: &str,
+        body: Option<Vec<u8>>,
+    ) -> Result<reqwest::RequestBuilder> {
+        let bytes = body.as_deref().unwrap_or_default();
+        let sig = crate::abe_sign::headers(method.as_str(), url, bytes)
+            .await
+            .with_context(|| format!("signing {method} {url}"))?;
+        let mut r = self.http.request(method, url);
+        for (k, v) in sig {
+            r = r.header(k, v);
+        }
+        if let Some(b) = body {
+            r = r
+                .header(reqwest::header::CONTENT_TYPE, "application/json")
+                .body(b);
+        }
+        Ok(r)
+    }
+
     /// A failed `send()`: a TLS failure (handshake refused, certificate
     /// not trusted, no client certificate accepted) becomes an
     /// [`AbeHttpError`] with status 0 and a `tls: …` message, so the
@@ -347,8 +372,8 @@ impl Client {
     ) -> Result<T> {
         let url = Self::url(base, path);
         let r = self
-            .http
-            .get(&url)
+            .request(reqwest::Method::GET, &url, None)
+            .await?
             .send()
             .await
             .map_err(Self::send_error)
@@ -421,9 +446,8 @@ impl Client {
     pub async fn claim(&self, base: &str, id: &str, req: &ClaimReq) -> Result<ClaimOutcome> {
         let url = Self::url(base, &format!("/claim/{id}"));
         let r = self
-            .http
-            .post(&url)
-            .json(req)
+            .request(reqwest::Method::POST, &url, Some(serde_json::to_vec(req)?))
+            .await?
             .send()
             .await
             .map_err(Self::send_error)
@@ -468,10 +492,12 @@ impl Client {
         expect_epoch: u64,
     ) -> Result<Option<u64>> {
         let url = Self::url(base, &format!("/claim/{id}/release"));
+        let body = serde_json::to_vec(
+            &serde_json::json!({"holder": holder, "expect_epoch": expect_epoch}),
+        )?;
         let r = self
-            .http
-            .post(&url)
-            .json(&serde_json::json!({"holder": holder, "expect_epoch": expect_epoch}))
+            .request(reqwest::Method::POST, &url, Some(body))
+            .await?
             .send()
             .await
             .map_err(Self::send_error)
@@ -616,8 +642,8 @@ impl Client {
     pub async fn delete(&self, base: &str, id: &str) -> Result<()> {
         let url = Self::url(base, &format!("/id/{id}"));
         let r = self
-            .http
-            .delete(&url)
+            .request(reqwest::Method::DELETE, &url, None)
+            .await?
             .send()
             .await
             .map_err(Self::send_error)

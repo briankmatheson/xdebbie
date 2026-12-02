@@ -582,6 +582,7 @@ impl Api {
                             is_leader: true,
                             leader: Some(this),
                             peers: 0,
+                            term: None,
                         });
                     }
                     Ok((code, v)) if code.is_success() => {
@@ -1741,6 +1742,9 @@ fn main() -> Result<()> {
                 Some(l) if asked.is_leader => println!("leader  {}  (same box)", who(l)),
                 Some(l) => println!("leader  {}", who(l)),
                 None => println!("leader  none yet"),
+            }
+            if let Some(t) = &asked.term {
+                println!("term    {t}");
             }
         }
         Cmd::Enroll(EnrollCmd::Ls { all }) => {

@@ -184,6 +184,7 @@ pub fn router(app: App) -> Router {
         .route("/qos", get(qos))
         .route("/shares", get(list_shares))
         .route("/token/rotate", post(rotate_token))
+        .route("/abe/sign", post(abe_sign))
         .layer(middleware::from_fn_with_state(
             app.clone(),
             forward_to_leader,
@@ -1142,6 +1143,24 @@ fn validate(s: &VmSpec) -> R<()> {
 }
 
 /// `GET /v1/version`: daemon version and feature list. Box-local; never forwarded.
+/// `POST /v1/abe/sign`: the leader signs a request another box makes to
+/// an abe (abe_sign.rs). Only the cluster token; a box that no longer leads
+/// refuses (409), so a deposed leader's term never reaches abe again.
+async fn abe_sign(
+    Json(req): Json<crate::abe_sign::SignReq>,
+) -> Result<Json<crate::abe_sign::Sig>, ApiErr> {
+    let s = crate::abe_sign::SIGNER.get().ok_or_else(|| {
+        ApiErr(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "this box has no key to sign with (tls_key)".into(),
+        )
+    })?;
+    s.sign_as_leader(&req)
+        .await
+        .map(Json)
+        .map_err(|e| conflict(format!("{e:#}")))
+}
+
 async fn version_info(State(a): State<App>) -> Json<VersionInfo> {
     let hostname = a.leadership.status().await.this.hostname;
     Json(VersionInfo {
