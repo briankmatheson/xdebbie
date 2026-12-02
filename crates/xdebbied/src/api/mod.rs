@@ -1322,8 +1322,7 @@ async fn migrate(
             if vm.phase != VmPhase::Running {
                 return Err(conflict("only running vms can live-migrate"));
             }
-            let mut spec = vm.spec.clone();
-            spec.placement.host = req.host.clone();
+            let spec = xdebbie_core::scheduler::migration_spec(&vm.spec, req.host.as_deref());
             let cur = vm.host.clone();
             let target = place_capped(
                 &spec,

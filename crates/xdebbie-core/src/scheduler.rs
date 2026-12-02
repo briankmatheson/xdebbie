@@ -318,11 +318,66 @@ pub fn place_capped(
     Ok(out)
 }
 
+/// The spec a live migration places with. `to` is the box an admin named
+/// (`xdctl vm migrate --to`): it pins the VM there and, being a deliberate
+/// choice, outranks the VM's failure domain (CAPI's, set once when the
+/// machine was made), so a VM can be moved to a box in another domain. With
+/// no `to`, the scheduler picks, and the failure domain still holds. The
+/// stored spec keeps its failure domain either way.
+pub fn migration_spec(spec: &VmSpec, to: Option<&str>) -> VmSpec {
+    let mut s = spec.clone();
+    s.placement.host = to.map(Into::into);
+    if to.is_some() {
+        s.placement.failure_domain = None;
+    }
+    s
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::*;
     use chrono::Utc;
+
+    #[test]
+    fn a_named_box_outranks_the_failure_domain_when_migrating() {
+        let hosts = [
+            host("simply", "simplyaviary", 8, 16),
+            host("timesink", "timesink", 16, 64),
+        ];
+        let mut sp = spec("w", 2, 8, None);
+        sp.placement.failure_domain = Some("simplyaviary".into());
+        let vm = running(sp.clone(), "simply");
+        let vms = [vm.clone()];
+        let elsewhere = |h: &Host| h.name != "simply";
+        let none = BTreeMap::new();
+        // named: lands on the box asked for, in another domain
+        let t = place(
+            &migration_spec(&sp, Some("timesink")),
+            &hosts,
+            &vms,
+            PlacementPolicy::Spread,
+            elsewhere,
+            Some(vm.id),
+            &none,
+        )
+        .unwrap();
+        assert_eq!(t[0].host, "timesink");
+        // not named: the failure domain still holds, so nowhere else fits
+        let e = place(
+            &migration_spec(&sp, None),
+            &hosts,
+            &vms,
+            PlacementPolicy::Spread,
+            elsewhere,
+            Some(vm.id),
+            &none,
+        )
+        .unwrap_err();
+        assert!(e.to_string().contains("failure domain"), "{e}");
+        // the stored spec is untouched
+        assert_eq!(sp.placement.failure_domain.as_deref(), Some("simplyaviary"));
+    }
 
     fn host(name: &str, fd: &str, cpus: u32, mem_gib: u64) -> Host {
         Host {
