@@ -1995,7 +1995,13 @@ cpu_overcommit = 4.0
                     "{what} names {p}, which does not exist"
                 );
             }
+            // the machine's own name is not the template's: measured as a
+            // short one (GitHub's runners are named like
+            // runnervm3lb7s.2spmq0clyhdebnsljhn1h5d3vg.ex.internal.cloudapp.net,
+            // which made advertise_url 92 columns there, 2026-12-01)
+            let host = get_hostname();
             for l in text.lines() {
+                let l = l.replace(host.as_str(), "box1.example.org");
                 assert!(l.chars().count() <= 80, "{what}: line over 80 columns: {l}");
             }
         }
