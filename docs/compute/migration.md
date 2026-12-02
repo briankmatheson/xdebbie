@@ -75,6 +75,10 @@ xdctl vm migrate web1 --to box1.example.org
 Leave out `--to` to let the scheduler pick. Only running VMs migrate (409
 otherwise).
 
+`--to` may name a box in another failure domain: the box you name wins
+over the VM's failure domain (a CAPI machine's, set when it was made).
+The scheduler, when it picks, keeps the VM in its domain.
+
 ## Remove a host for good
 
 Drain it, then:

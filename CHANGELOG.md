@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.27.1] - 2026-12-02
+
+### Fixed
+- `xdctl vm migrate --to BOX` moves a VM to the box named even when that
+  box is in another failure domain. Before, a CAPI machine's failure
+  domain (set once, when it was made) refused it: "no host satisfies the
+  request: 1×failure domain, 1×pinned elsewhere". Without `--to` the
+  scheduler still keeps the VM in its domain, and the VM's spec keeps it.
+
 ## [0.27.0] - 2026-12-02
 
 ### Added
