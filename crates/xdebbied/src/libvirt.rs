@@ -178,20 +178,17 @@ pub fn move_state_path(state_file: &std::path::Path, vm: &Vm) -> std::path::Path
         .join(format!("{}.save", vm.id))
 }
 
-/// The saved domain XML made fit for `host`: the name it has there, and
-/// the seed image at `seed_path` (its pool's path on this box) in place of
-/// the source box's. Everything else (devices, their addresses) stays as
-/// saved, which the restore needs.
-pub fn move_xml(saved: &str, name: &str, seed_vol: &str, seed_path: Option<&str>) -> String {
+/// The saved domain XML made fit for `host`: the seed image at `seed_path`
+/// (its pool's path on this box) in place of the source box's. Everything
+/// else stays as saved, the name included: `virsh restore` refuses XML
+/// whose name differs from the image's ("Target domain name ... does not
+/// match source", 2026-12-02). The VM keeps its old host's name while it
+/// runs and takes this host's at its next start (`rename_if_off`).
+pub fn move_xml(saved: &str, seed_vol: &str, seed_path: Option<&str>) -> String {
     let mut out = String::with_capacity(saved.len());
-    let mut named = false;
     for line in saved.lines() {
         let t = line.trim_start();
-        if !named && t.starts_with("<name>") && t.ends_with("</name>") {
-            let indent = &line[..line.len() - t.len()];
-            out.push_str(&format!("{indent}<name>{name}</name>"));
-            named = true;
-        } else if let (Some(path), true) = (
+        if let (Some(path), true) = (
             seed_path,
             t.starts_with("<source file=") && t.contains(&format!("/{seed_vol}")),
         ) {
@@ -203,6 +200,15 @@ pub fn move_xml(saved: &str, name: &str, seed_vol: &str, seed_path: Option<&str>
         out.push('\n');
     }
     out
+}
+
+/// The domain name in a domain XML (the first `<name>` line).
+pub fn xml_name(xml: &str) -> Option<String> {
+    xml.lines().map(str::trim).find_map(|t| {
+        t.strip_prefix("<name>")
+            .and_then(|r| r.strip_suffix("</name>"))
+            .map(str::to_string)
+    })
 }
 
 #[derive(Clone)]
@@ -2053,12 +2059,15 @@ impl Hypervisor for Virsh {
                 .await
                 .ok()
                 .map(|s| s.trim().to_string());
-            let xml = move_xml(
-                &saved,
-                &vm.system_name(&host.name),
-                &seed,
-                seed_path.as_deref(),
-            );
+            // provision defined the domain (off) under this host's name;
+            // the restore needs the image's name on it.
+            if let Some(name) = xml_name(&saved) {
+                let have = self.run(&host.uri, &["domname", &d]).await?;
+                if have.trim() != name {
+                    self.run(&host.uri, &["domrename", &d, &name]).await?;
+                }
+            }
+            let xml = move_xml(&saved, &seed, seed_path.as_deref());
             let f = tempfile::Builder::new().suffix(".xml").tempfile()?;
             tokio::fs::write(f.path(), xml).await?;
             self.run(
@@ -2218,23 +2227,19 @@ impl Hypervisor for Virsh {
 
 #[cfg(test)]
 mod move_tests {
-    use super::move_xml;
+    use super::{move_xml, xml_name};
 
     #[test]
-    fn renames_and_repoints_the_seed_only() {
+    fn keeps_the_name_and_repoints_the_seed_only() {
         let saved = "<domain type='kvm'>\n  <name>w10-md-simplyaviary-AAAA</name>\n  <uuid>u</uuid>\n    <disk type='file' device='cdrom'>\n      <source file='/srv/pool/vm1-seed.iso'/>\n    </disk>\n    <disk type='block' device='disk'>\n      <source dev='/dev/disk/by-id/nvme-uuid.x'/>\n    </disk>\n</domain>\n";
-        let out = move_xml(
-            saved,
-            "w10-md-timesink-AAAA",
-            "vm1-seed.iso",
-            Some("/var/lib/pool/vm1-seed.iso"),
-        );
-        assert!(out.contains("  <name>w10-md-timesink-AAAA</name>"));
+        let out = move_xml(saved, "vm1-seed.iso", Some("/var/lib/pool/vm1-seed.iso"));
+        // virsh restore refuses a name that differs from the image's
+        assert!(out.contains("  <name>w10-md-simplyaviary-AAAA</name>"));
+        assert_eq!(xml_name(&out).as_deref(), Some("w10-md-simplyaviary-AAAA"));
         assert!(out.contains("      <source file='/var/lib/pool/vm1-seed.iso'/>"));
         assert!(out.contains("<source dev='/dev/disk/by-id/nvme-uuid.x'/>"));
-        assert!(!out.contains("simplyaviary"));
         // no seed path known: the seed line stays
-        let keep = move_xml(saved, "n", "vm1-seed.iso", None);
+        let keep = move_xml(saved, "vm1-seed.iso", None);
         assert!(keep.contains("/srv/pool/vm1-seed.iso"));
     }
 }

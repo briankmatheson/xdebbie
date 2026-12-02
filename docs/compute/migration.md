@@ -37,8 +37,10 @@ boxes in five steps, the same `xdctl vm migrate` and `xdctl host drain`:
    (it never reads the claim first) and connects it, then defines the VM.
    If anyone claimed a volume in between, abe refuses the destination's
    claim and the VM goes back to the source;
-5. **unpause**: the destination restores the saved memory paused, under
-   its own domain name and seed image, and resumes it.
+5. **unpause**: the destination restores the saved memory paused, with
+   its own seed image, and resumes it. The libvirt domain keeps the
+   source's name (`w10-md-box0-...`): `virsh restore` takes no other. It
+   takes the new host's name (`w10-md-box1-...`) the next time it starts.
 
 The VM is paused from step 1 to step 5: about as long as saving, sending
 and restoring its memory takes. Nothing needs both boxes connected to a
