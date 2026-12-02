@@ -16,6 +16,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   answers as before, with `require` it refuses. In 0.28.0 a follower's abe calls failed whenever
   the leader could not be reached, even against an abe on its own.
 
+- A move failed at the restore on real libvirt ("Target domain name
+  'w10-md-timesink-...' does not match source 'w10-md-simplyaviary-...'")
+  and went back to the source: the destination renamed the domain, which
+  `virsh restore` refuses. The domain now keeps its name through the move
+  and takes the new host's name at its next start.
+
 ### Added
 - `abe_sign_timeout_secs` (default 3): how long a box that does not lead
   waits for the leader to sign an abe request.

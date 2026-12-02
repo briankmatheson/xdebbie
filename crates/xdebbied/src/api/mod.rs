@@ -1846,8 +1846,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(
-            v["volumes"]["fbe30945cb6e477db3307c8caa91a43f"]["ceiling_iops"],
-            3520,
+            v["volumes"]["fbe30945cb6e477db3307c8caa91a43f"]["ceiling_iops"], 3520,
             "{v}"
         );
         assert_eq!(v["hosts"]["a"]["enabled"], true);
