@@ -328,6 +328,7 @@ pub(crate) mod tests {
             score: 1.0,
             is_leader,
             sequence: 2,
+            term: None,
         }
     }
 

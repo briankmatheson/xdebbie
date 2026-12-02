@@ -47,6 +47,7 @@ fn forged_leader(rank: u8, seq: u64) -> DiscoveryMessage {
         score: 1e9,
         is_leader: true,
         sequence: seq,
+        term: None,
     }
 }
 

@@ -195,6 +195,7 @@ mod tests {
             score: 4321.0,
             is_leader: true,
             sequence: 7,
+            term: None,
         }
     }
 

@@ -428,6 +428,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         vm_count,
         tokens: token.clone(),
         accept_unsigned: cfg.discovery_accept_unsigned,
+        term_file: Some(election::state::term_file(&cfg.state_file)),
         ..Default::default()
     };
     // The engine runs even with discovery off (paused: it leads alone), so
@@ -447,7 +448,19 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         }
         Err(e) => {
             tracing::warn!(error = %e, "discovery engine failed to start; this box is its own leader");
-            (leader::Leadership::standalone(&hostname, &api_url), None)
+            let term =
+                match election::state::standalone_term(election::state::term_file(&cfg.state_file))
+                {
+                    Ok(t) => t,
+                    Err(e) => {
+                        tracing::error!("cannot take a term: {e:#}");
+                        std::process::exit(1);
+                    }
+                };
+            (
+                leader::Leadership::standalone(&hostname, &api_url).with_term(term),
+                None,
+            )
         }
     };
     let settings = Arc::new(settings::SettingsCtl::new(&cfg, engine));

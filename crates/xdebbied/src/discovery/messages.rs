@@ -27,6 +27,10 @@ pub enum DiscoveryMessage {
         score: f64,
         is_leader: bool,
         sequence: u64,
+        /// A leader's term (0.28 and later; absent from older daemons and
+        /// from followers).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        term: Option<xdebbie_core::Term>,
     },
     /// Propose self as leader
     ElectionPropose {

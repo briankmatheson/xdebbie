@@ -193,6 +193,7 @@ impl Lan {
             enable_discovery: spec.enabled,
             tokens: spec.tokens.map(|t| Arc::new(Tokens::in_memory(t))),
             accept_unsigned: spec.accept_unsigned,
+            term_file: None,
         };
         let engine = Arc::new(DiscoveryEngine::with_parts(
             config,

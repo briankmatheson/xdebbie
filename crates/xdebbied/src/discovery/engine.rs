@@ -105,6 +105,9 @@ pub struct DiscoveryConfig {
     /// Also hear unsigned messages: for a rolling upgrade, while some boxes
     /// still run a daemon that does not sign. Off by default.
     pub accept_unsigned: bool,
+    /// Where the highest election term seen is kept (beside the state
+    /// file); `None`: in memory only (tests).
+    pub term_file: Option<std::path::PathBuf>,
 }
 
 impl Default for DiscoveryConfig {
@@ -122,6 +125,7 @@ impl Default for DiscoveryConfig {
             enable_discovery: true,
             tokens: None,
             accept_unsigned: false,
+            term_file: None,
         }
     }
 }
@@ -163,14 +167,23 @@ impl DiscoveryEngine {
             }
         };
         let socket = MulticastSocket::new(&config.multicast_addr, &bind_addr)?;
-        Ok(Self::with_parts(
+        let term_file = config.term_file.clone();
+        let engine = Self::with_parts(
             config,
             Parts {
                 node_id: Uuid::new_v4(),
                 transport: Box::new(socket),
                 host: Arc::new(RealHost),
             },
-        ))
+        );
+        if let Some(p) = term_file {
+            engine
+                .election
+                .try_write()
+                .expect("nobody else holds a new engine's election")
+                .set_term_file(p)?;
+        }
+        Ok(engine)
     }
 
     /// An engine on the given transport and host.
@@ -355,6 +368,7 @@ impl DiscoveryEngine {
         election.update_score(score);
         let is_leader = election.is_leader();
         let sequence = election.next_sequence();
+        let term = election.term().filter(|_| is_leader).cloned();
         drop(election);
 
         let msg = DiscoveryMessage::Heartbeat {
@@ -362,6 +376,7 @@ impl DiscoveryEngine {
             score,
             is_leader,
             sequence,
+            term,
         };
 
         self.send(&msg).await?;
@@ -453,6 +468,7 @@ impl DiscoveryEngine {
                 score,
                 is_leader,
                 sequence,
+                term,
             } => {
                 let mut peers = self.peers.write().await;
                 if let Some(peer) = peers.get_mut(&node_id) {
@@ -465,7 +481,7 @@ impl DiscoveryEngine {
                     let mut election = self.election.write().await;
                     election.update_score(mine);
                     let before = election.state();
-                    election.received_leader_heartbeat(node_id, score);
+                    election.received_leader_heartbeat_in(node_id, score, term);
                     let challenge = entered_election(before, election.state());
                     drop(election);
                     if challenge {
