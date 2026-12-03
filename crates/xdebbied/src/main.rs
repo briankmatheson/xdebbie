@@ -15,6 +15,7 @@ mod discovery;
 mod election;
 mod enroll;
 mod fenced;
+mod images;
 mod keyed_lock;
 mod leader;
 mod libvirt;
@@ -490,6 +491,12 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         me: api_url.clone(),
         link: None,
         fence: Some(fence.clone()),
+    });
+    let _ = images::PULLER.set(images::Puller {
+        leadership: leadership.clone(),
+        http: cfg.http_client(std::time::Duration::from_secs(1800)),
+        tokens: token.clone(),
+        dir: cfg.state_dir(),
     });
     let abe_ledger: reconcile::AbeLedger = Arc::default();
     let rec = reconcile::Reconciler {

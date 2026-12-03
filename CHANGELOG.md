@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.30.0] - 2026-12-03
+
+### Added
+- A box that lacks a VM's base image downloads it from the leader.
+
 ### Fixed
 - Bootstrap could not turn on libvirt's TLS port while libvirtd was running,
   so other boxes could not reach a new box's libvirt and VMs could not move

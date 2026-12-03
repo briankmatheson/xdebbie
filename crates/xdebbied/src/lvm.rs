@@ -21,6 +21,21 @@ use tracing::{info, warn};
 /// Plain base images (like base-debian-13) respect the requested size.
 pub const MIN_ROOT_DISK_GIB: u64 = 25;
 
+fn lvm_cmd(args: &[&str]) -> Result<()> {
+    let out = Command::new(format!("/usr/sbin/{}", args[0]))
+        .args(&args[1..])
+        .output()
+        .with_context(|| format!("running {}", args[0]))?;
+    if !out.status.success() {
+        anyhow::bail!(
+            "{}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(())
+}
+
 /// LVM manager for creating and managing VM disks
 #[derive(Clone)]
 pub struct LvmManager {
@@ -398,7 +413,41 @@ impl LvmManager {
     }
 
     /// Check if a logical volume exists
-    fn lv_exists(&self, lv_name: &str) -> Result<bool> {
+    /// An empty thin volume for a base image on its way in; its path. What
+    /// an earlier attempt left is removed.
+    pub fn new_image(&self, name: &str, bytes: u64) -> Result<String> {
+        let pool = self.thin_pool.as_deref().context("no thin_pool set")?;
+        self.drop_image_part(name);
+        let part = format!("part-{name}");
+        lvm_cmd(&[
+            "lvcreate",
+            "--yes",
+            "-V",
+            &format!("{bytes}b"),
+            "-T",
+            &format!("{}/{pool}", self.vg_name),
+            "-n",
+            &part,
+        ])?;
+        Ok(self.lv_path(&part))
+    }
+
+    /// The image is whole: give it the name VMs are made from.
+    pub fn name_image(&self, name: &str) -> Result<()> {
+        let (part, base) = (format!("part-{name}"), format!("base-{name}"));
+        lvm_cmd(&["lvrename", &self.vg_name, &part, &base])
+    }
+
+    pub fn drop_image_part(&self, name: &str) {
+        let part = format!("part-{name}");
+        if self.lv_exists(&part).unwrap_or(false)
+            && let Err(e) = lvm_cmd(&["lvremove", "-f", &format!("{}/{part}", self.vg_name)])
+        {
+            warn!("removing a half-downloaded image: {e:#}");
+        }
+    }
+
+    pub fn lv_exists(&self, lv_name: &str) -> Result<bool> {
         let output = Command::new("/usr/sbin/lvs")
             .arg(format!("{}/{}", self.vg_name, lv_name))
             .output()
