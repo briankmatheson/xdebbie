@@ -807,6 +807,9 @@ pub fn bootstrap(opts: &BootstrapOptions) -> Result<()> {
                     let mut host = local.clone();
                     host.name = hostname.clone();
                     host.uri = tls.uri(&reach.host);
+                    // As the daemon registers itself: without it the leader
+                    // would drive this box directly until the daemon is up.
+                    host.agent = Some(cfg.advertise_url(cfg.effective_listen()));
                     match join::register_host(ca_url, &api_tls_paths, &host) {
                         Ok(()) => {
                             info!(

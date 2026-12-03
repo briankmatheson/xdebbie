@@ -1569,6 +1569,18 @@ pub fn parse_domifaddr(text: &str) -> Vec<Address> {
         .collect()
 }
 
+/// An abe disk is claimed by, and connected on, the box that runs its VM.
+/// Claiming one here for a VM on another box takes it from that box.
+fn only_here(host: &Host) -> Result<()> {
+    if !uri_is_local(&host.uri) {
+        bail!(
+            "host {} is another box: its own daemon claims and connects its abe disks",
+            host.name
+        );
+    }
+    Ok(())
+}
+
 /// Does this libvirt URI point at the machine xdebbied is running on?
 /// `qemu:///system`, localhost, or a host that is one of our own names or
 /// addresses. Used to decide whether host-local resources (the LVM thin
@@ -1686,6 +1698,7 @@ impl Hypervisor for Virsh {
     }
 
     async fn refresh_endpoints(&self, host: &Host, disks: &mut Vec<Disk>) -> Result<bool> {
+        only_here(host)?;
         // An abe with claims: the claim is taken here, before anything
         // connects (xdebbie#64, abe#22); its reply says where the volume
         // is. Without: `GET /id`, as before.
@@ -1771,6 +1784,7 @@ impl Hypervisor for Virsh {
                 .await?;
             disks.push(mk(DiskRole::Data, e, bytes, None));
         }
+        only_here(host)?;
         for d in disks.iter_mut() {
             let what = format!("vm {} {}", vm.spec.name, role_word(d.role));
             self.claim_connect(d, Some(vm), &what).await?;
@@ -1802,6 +1816,7 @@ impl Hypervisor for Virsh {
             {
                 bail!("abe root disk not prepared yet");
             }
+            only_here(host)?;
             self.ensure_connected(vm).await?;
         }
         self.ensure_disk(host, vm).await?;
@@ -1822,6 +1837,7 @@ impl Hypervisor for Virsh {
 
     async fn start(&self, host: &Host, vm: &Vm) -> Result<()> {
         if vm.spec.storage == Storage::Abe {
+            only_here(host)?;
             self.ensure_connected(vm).await?;
         }
         // Idempotent: a VM that is already up (started by hand, by libvirt
