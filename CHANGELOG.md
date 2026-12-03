@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.3] - 2026-12-03
+
+### Fixed
+- A disk that was plugged into a VM before the VM moved to another box could
+  not be unplugged there ("No disk found whose source path or target is
+  ..."), so its pod could not move and the volume could not be deleted.
+
 ## [0.28.2] - 2026-12-03
 
 ### Fixed
