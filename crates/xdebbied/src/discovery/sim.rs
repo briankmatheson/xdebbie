@@ -174,6 +174,7 @@ impl Lan {
         });
         let api_url = format!("https://{ip}:23443");
         let vm_count = Arc::new(AtomicUsize::new(spec.vm_count));
+        let mesh = super::mesh::Shared::default();
         let config = DiscoveryConfig {
             multicast_addr: "239.0.0.42:23442".into(),
             bind_addr: None,
@@ -194,6 +195,7 @@ impl Lan {
             tokens: spec.tokens.map(|t| Arc::new(Tokens::in_memory(t))),
             accept_unsigned: spec.accept_unsigned,
             term_file: None,
+            mesh: mesh.clone(),
         };
         let engine = Arc::new(DiscoveryEngine::with_parts(
             config,
@@ -225,6 +227,7 @@ impl Lan {
             host,
             task,
             vm_count,
+            mesh,
         }
     }
 
@@ -523,6 +526,8 @@ pub struct SimBox {
     task: JoinHandle<()>,
     /// VMs in this box's store, as the daemon keeps it for the election.
     pub vm_count: Arc<AtomicUsize>,
+    /// What this box knows of the mesh; empty unless a test fills it.
+    pub mesh: super::mesh::Shared,
 }
 
 impl SimBox {

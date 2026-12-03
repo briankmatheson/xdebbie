@@ -11,6 +11,11 @@ const MAX_PACKET_SIZE: usize = 65536;
 pub trait Transport: Send + Sync {
     /// Send one datagram (built by [`super::wire::seal`]) to every box.
     fn send(&self, bytes: &[u8]) -> Result<()>;
+    /// Send one datagram straight to each of these boxes (mesh peers, which
+    /// multicast does not reach). How many it went out to.
+    fn send_to(&self, _bytes: &[u8], _peers: &[Ipv4Addr]) -> usize {
+        0
+    }
     /// One received datagram, unparsed, or `None` when nothing is waiting.
     /// Never blocks.
     fn recv(&self) -> Result<Option<(Vec<u8>, SocketAddr)>>;
@@ -19,6 +24,19 @@ pub trait Transport: Send + Sync {
 impl Transport for MulticastSocket {
     fn send(&self, bytes: &[u8]) -> Result<()> {
         MulticastSocket::send(self, bytes)
+    }
+    fn send_to(&self, bytes: &[u8], peers: &[Ipv4Addr]) -> usize {
+        let port = self.multicast_addr.port();
+        peers
+            .iter()
+            .filter(|ip| match self.socket.send_to(bytes, (**ip, port)) {
+                Ok(_) => true,
+                Err(e) => {
+                    debug!(%ip, error = %e, "discovery: not sent over the mesh");
+                    false
+                }
+            })
+            .count()
     }
     fn recv(&self) -> Result<Option<(Vec<u8>, SocketAddr)>> {
         MulticastSocket::recv(self)

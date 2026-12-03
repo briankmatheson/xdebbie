@@ -201,6 +201,16 @@ pub fn source_ip(src: SocketAddr) -> Option<IpAddr> {
     usable(ip).then_some(ip)
 }
 
+/// The port `url` names.
+pub fn port(url: &str) -> Option<u16> {
+    split_url(url)?.port?.parse().ok()
+}
+
+/// `url` with its host replaced by `ip`.
+pub fn with_ip(url: &str, ip: IpAddr) -> Option<String> {
+    Some(split_url(url)?.with_host(ip))
+}
+
 struct UrlParts<'a> {
     scheme: &'a str,
     host: &'a str,

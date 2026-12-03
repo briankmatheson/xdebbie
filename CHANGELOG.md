@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.29.0] - 2026-12-03
+
+### Changed
+- Discovery and election go over the mesh whenever they can, and boxes dial
+  each other's API at its mesh address while it answers there. The LAN is
+  the fallback, and how a box that has not joined finds the cluster.
+
 ## [0.28.3] - 2026-12-03
 
 ### Fixed

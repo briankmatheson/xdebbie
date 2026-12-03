@@ -108,6 +108,8 @@ pub struct DiscoveryConfig {
     /// Where the highest election term seen is kept (beside the state
     /// file); `None`: in memory only (tests).
     pub term_file: Option<std::path::PathBuf>,
+    /// The mesh, kept current by [`super::mesh::run`].
+    pub mesh: super::mesh::Shared,
 }
 
 impl Default for DiscoveryConfig {
@@ -126,6 +128,7 @@ impl Default for DiscoveryConfig {
             tokens: None,
             accept_unsigned: false,
             term_file: None,
+            mesh: Default::default(),
         }
     }
 }
@@ -222,6 +225,14 @@ impl DiscoveryEngine {
         }
     }
 
+    fn mesh(&self) -> super::mesh::View {
+        self.config
+            .mesh
+            .read()
+            .map(|v| v.clone())
+            .unwrap_or_default()
+    }
+
     pub fn set_enabled(&self, on: bool) {
         self.enabled.store(on, std::sync::atomic::Ordering::Relaxed);
     }
@@ -269,7 +280,16 @@ impl DiscoveryEngine {
             self.signing_key().await.as_ref(),
             self.host.wall_secs(),
         )?;
-        self.transport.send(&bytes)
+        let peers = self.mesh().peers;
+        let sent = self.transport.send_to(&bytes, &peers);
+        match self.transport.send(&bytes) {
+            // The LAN copy is the spare: without a LAN the mesh will do.
+            Err(e) if sent > 0 => {
+                tracing::debug!("discovery: not sent on the LAN: {e:#}");
+                Ok(())
+            }
+            r => r,
+        }
     }
 
     /// The message in a datagram if it is welcome here: signed with our
@@ -347,11 +367,18 @@ impl DiscoveryEngine {
         let sequence = election.next_sequence();
         drop(election);
 
+        // The mesh may have come up after this daemon started.
+        let mut addrs = self.config.addrs.clone();
+        if let Some(me) = self.mesh().me.map(std::net::IpAddr::V4)
+            && !addrs.contains(&me)
+        {
+            addrs.push(me);
+        }
         let msg = DiscoveryMessage::Announce {
             node_id: self.node_id,
             hostname: self.config.hostname.clone(),
             api_url: self.config.api_url.clone(),
-            addrs: self.config.addrs.clone(),
+            addrs,
             capacity,
             score,
             sequence,
@@ -437,8 +464,10 @@ impl DiscoveryEngine {
                 score,
                 sequence,
             } => {
+                let over_mesh = self.mesh().url(&api_url, &addrs);
                 if let Some(peer) = self.peers.write().await.get_mut(&node_id) {
                     peer.update_announce(score, sequence);
+                    peer.dial(over_mesh);
                 } else {
                     // New peer: make sure we can actually dial what it
                     // announced. Resolver runs off the runtime; see reach.rs.
@@ -457,7 +486,8 @@ impl DiscoveryEngine {
                     if peers.get_mut(&node_id).is_some() {
                         return Ok(());
                     }
-                    let peer = PeerInfo::new(node_id, hostname, api_url, score);
+                    let mut peer = PeerInfo::new(node_id, hostname, api_url, score);
+                    peer.dial(over_mesh);
                     info!("Discovered new peer: {} ({})", peer.hostname, peer.node_id);
                     peers.insert(peer);
                 }

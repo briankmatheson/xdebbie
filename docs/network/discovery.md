@@ -1,7 +1,7 @@
 # Discovery
 
-Boxes on one LAN find each other over signed multicast, so they can elect
-one leader.
+Boxes find each other with signed messages, over the mesh whenever they
+can, so they can elect one leader.
 
 Discovery is off by default (`enable_discovery = false`): each box then
 leads alone. Turn it on when you want the boxes to pick one leader and
@@ -9,7 +9,8 @@ fail over. What the leader does is in [The leader](../compute/leader.md).
 
 ## What you need
 
-- The boxes on one L2 segment, with multicast allowed (TTL 1).
+- The boxes on the mesh ([The mesh](mesh.md)), or on one L2 segment with
+  multicast allowed (TTL 1).
 - One cluster token on every box (enrolment gives them that).
 - Clocks within 30 seconds of each other. Run NTP.
 
@@ -65,6 +66,19 @@ datagram's source too. When the host in `api_url` does not resolve, the
 receiver uses the source address, then `addrs`, and logs a warning naming
 the host. API certificates carry every local address, so TLS still
 verifies.
+
+## Over the mesh
+
+Every message also goes straight to each mesh peer's underlay address
+(`10.22.N.1:23442`), since WireGuard carries no multicast. The multicast
+copy stays: boxes that have not joined yet find the cluster by it, and a
+broken mesh does not make two leaders. The copy that arrives second is
+dropped.
+
+A peer's API is dialled at its mesh address while `/healthz` answers there
+(checked every 5 seconds; three misses end it), and otherwise at the URL it
+announces. So a name that resolves to the wrong address does no harm
+between boxes on the mesh.
 
 ## Advertised URL
 

@@ -10,7 +10,10 @@ use uuid::Uuid;
 pub struct PeerInfo {
     pub node_id: Uuid,
     pub hostname: String,
+    /// Where to dial it: over the mesh while it answers there.
     pub api_url: String,
+    /// Where to dial it without the mesh.
+    pub lan_url: String,
     pub score: f64,
     pub is_leader: bool,
     pub last_seen: Instant,
@@ -22,6 +25,7 @@ impl PeerInfo {
         Self {
             node_id,
             hostname,
+            lan_url: api_url.clone(),
             api_url,
             score,
             is_leader: false,
@@ -43,6 +47,15 @@ impl PeerInfo {
         self.score = score;
         self.last_seen = Instant::now();
         self.last_sequence = sequence;
+    }
+
+    /// Dial it at `mesh`, or at its LAN URL when there is none.
+    pub fn dial(&mut self, mesh: Option<String>) {
+        let url = mesh.unwrap_or_else(|| self.lan_url.clone());
+        if url != self.api_url {
+            tracing::info!(peer = %self.hostname, from = %self.api_url, to = %url, "discovery: peer's API address changed");
+            self.api_url = url;
+        }
     }
 
     pub fn is_stale(&self, timeout: Duration) -> bool {
