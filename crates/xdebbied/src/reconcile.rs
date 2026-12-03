@@ -207,6 +207,10 @@ pub struct VolPatch {
     pub message: Option<Option<String>>,
     /// ABE moved the volume: new `(traddr, port)`.
     pub endpoint: Option<(String, String)>,
+    /// The disk a move left is out of every VM.
+    pub settled: bool,
+    /// The copy with this id is whole.
+    pub switch_to: Option<String>,
 }
 
 impl VolPatch {
@@ -246,6 +250,20 @@ impl VolPatch {
         {
             v.traddr = traddr;
             v.port = port;
+            changed = true;
+        }
+        if self.settled
+            && let Some(s) = v.spare.as_mut().filter(|s| !s.free)
+        {
+            s.free = true;
+            changed = true;
+        }
+        if let Some(to) = v
+            .moving
+            .clone()
+            .filter(|d| Some(&d.id) == self.switch_to.as_ref())
+        {
+            v.switch_to(to);
             changed = true;
         }
         if changed {
@@ -412,6 +430,7 @@ impl<H: Hypervisor> Reconciler<H> {
             return match self.hv.detach_volume(h, vol, att).await {
                 Ok(()) => VolPatch {
                     clear_attach_to: wish_stale,
+                    settled: vol.spare.is_some(),
                     ..VolPatch::detached()
                 },
                 Err(e) => VolPatch::msg(format!("detach: {e:#}")),
@@ -465,16 +484,27 @@ impl<H: Hypervisor> Reconciler<H> {
         let r = self.hv.attach_volume(h, vm, &fresh).await;
         attach_backoff::record(&vol.id, r.is_ok());
         match r {
-            Ok(target) => VolPatch {
-                attached: Some(Some(Attachment {
+            Ok(target) => {
+                let mut patch = VolPatch {
+                    message: Some(None),
+                    endpoint,
+                    settled: vol.spare.is_some(),
+                    ..Default::default()
+                };
+                if let Some(to) = &vol.moving {
+                    match self.hv.copy_volume(h, vm, &fresh, &target).await {
+                        Ok(None) => patch.switch_to = Some(to.id.clone()),
+                        Ok(Some(pct)) => patch.message = Some(Some(format!("moving: {pct}"))),
+                        Err(e) => patch.message = Some(Some(format!("moving: {e:#}"))),
+                    }
+                }
+                patch.attached = Some(Some(Attachment {
                     vm: vm.id,
                     host: h.name.clone(),
                     target,
-                })),
-                message: Some(None),
-                endpoint,
-                ..Default::default()
-            },
+                }));
+                patch
+            }
             Err(e) => VolPatch {
                 endpoint,
                 ..VolPatch::msg(format!("attach: {e:#}"))
@@ -714,7 +744,10 @@ impl<H: Hypervisor> Reconciler<H> {
                         .filter(|v| v.attached.as_ref().is_some_and(|a| a.vm == vm.id))
                         .cloned()
                         .collect();
-                    self.hv.move_vm(h, dst, vm, &vols).await
+                    match vols.iter().find(|v| v.other_disk().is_some()) {
+                        Some(v) => Err(anyhow::anyhow!("volume {} is being moved", v.id)),
+                        None => self.hv.move_vm(h, dst, vm, &vols).await,
+                    }
                 } else {
                     self.hv.migrate(h, dst, vm).await
                 };
@@ -947,6 +980,17 @@ mod tests {
                 p.push(key);
             }
             Ok("vdc".into())
+        }
+        async fn copy_volume(
+            &self,
+            _: &Host,
+            _: &Vm,
+            vol: &Volume,
+            _: &str,
+        ) -> anyhow::Result<Option<String>> {
+            // Half-way until the copy's port is set.
+            let to = vol.moving.as_ref().unwrap();
+            Ok((to.port == "0").then(|| "50 %".into()))
         }
         async fn detach_volume(
             &self,
@@ -1488,6 +1532,9 @@ mod tests {
             attached: None,
             message: None,
             deleting: false,
+            disk_id: None,
+            moving: None,
+            spare: None,
             created: now,
             updated: now,
         };
@@ -1587,6 +1634,9 @@ mod tests {
             attached: None,
             message: None,
             deleting: true,
+            disk_id: None,
+            moving: None,
+            spare: None,
             created: now,
             updated: now,
         };
@@ -1657,6 +1707,9 @@ mod tests {
             attached: None,
             message: None,
             deleting: false,
+            disk_id: None,
+            moving: None,
+            spare: None,
             created: now,
             updated: now,
         };
@@ -1683,6 +1736,46 @@ mod tests {
                 [("one".to_string(), vid.clone())]
             );
         }
+
+        // Move it to another abe: copied, switched, and the old disk is free
+        // only once the VM is off it.
+        store
+            .update(|s| {
+                let v = s.volumes.get_mut(&vid).unwrap();
+                v.moving = Some(Disk {
+                    server: "http://abe2".into(),
+                    id: "f".repeat(32),
+                    port: "0".into(),
+                    ..v.disk()
+                });
+            })
+            .await
+            .unwrap();
+        r.tick().await.unwrap();
+        let v = store.read().await.volumes[&vid].clone();
+        assert_eq!(v.message.as_deref(), Some("moving: 50 %"));
+        assert_eq!(v.disk().id, vid);
+        store
+            .update(|s| {
+                let v = s.volumes.get_mut(&vid).unwrap();
+                v.moving.as_mut().unwrap().port = "1".into();
+            })
+            .await
+            .unwrap();
+        r.tick().await.unwrap();
+        let v = store.read().await.volumes[&vid].clone();
+        assert_eq!((v.id.as_str(), v.disk().id), (vid.as_str(), "f".repeat(32)));
+        assert_eq!((v.server.as_str(), &v.moving), ("http://abe2", &None));
+        let spare = v.spare.unwrap();
+        assert_eq!((spare.disk.id.as_str(), spare.free), (vid.as_str(), false));
+        r.tick().await.unwrap();
+        assert!(
+            store.read().await.volumes[&vid]
+                .spare
+                .as_ref()
+                .unwrap()
+                .free
+        );
 
         // Re-point at the other VM: unplug this tick, plug next.
         store

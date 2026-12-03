@@ -85,6 +85,17 @@ pub struct AttachReq {
     pub vol: Volume,
 }
 #[derive(Serialize, Deserialize)]
+pub struct CopyReq {
+    pub host: Host,
+    pub vm: Vm,
+    pub vol: Volume,
+    pub target: String,
+}
+#[derive(Serialize, Deserialize)]
+pub struct CopyResp {
+    pub progress: Option<String>,
+}
+#[derive(Serialize, Deserialize)]
 pub struct DetachReq {
     pub host: Host,
     pub vol: Volume,
@@ -779,6 +790,28 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
         }
     }
 
+    async fn copy_volume(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        vol: &Volume,
+        target: &str,
+    ) -> Result<Option<String>> {
+        match self.target(host)? {
+            Target::Agent(a) => {
+                let req = CopyReq {
+                    host: host.clone(),
+                    vm: vm.clone(),
+                    vol: vol.clone(),
+                    target: target.to_string(),
+                };
+                let r: CopyResp = self.call(&a, "copy-volume", &req).await?;
+                Ok(r.progress)
+            }
+            Target::Local(h) => self.local.copy_volume(&h, vm, vol, target).await,
+        }
+    }
+
     async fn attach_volume(&self, host: &Host, vm: &Vm, vol: &Volume) -> Result<String> {
         match self.target(host)? {
             Target::Agent(a) => {
@@ -858,6 +891,7 @@ pub fn router<H: Hypervisor>(api: AgentApi<H>) -> Router {
         .route("/agent/expect", post(expect::<H>))
         .route("/agent/attach-volume", post(attach_volume::<H>))
         .route("/agent/detach-volume", post(detach_volume::<H>))
+        .route("/agent/copy-volume", post(copy_volume::<H>))
         .route("/agent/move-out", post(move_out::<H>))
         .route("/agent/move-state", post(move_state::<H>))
         .route(
@@ -1016,6 +1050,16 @@ async fn attach_volume<H: Hypervisor>(
             .await
             .map_err(err)?;
     Ok(Json(TargetResp { target }))
+}
+async fn copy_volume<H: Hypervisor>(
+    State(a): State<AgentApi<H>>,
+    Json(q): Json<CopyReq>,
+) -> R<CopyResp> {
+    let progress =
+        a.hv.copy_volume(&own(&a.cfg, &q.host)?, &q.vm, &q.vol, &q.target)
+            .await
+            .map_err(err)?;
+    Ok(Json(CopyResp { progress }))
 }
 async fn move_out<H: Hypervisor>(
     State(a): State<AgentApi<H>>,

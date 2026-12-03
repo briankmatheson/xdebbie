@@ -666,7 +666,9 @@ pub async fn watch_pass(
                         .is_some_and(|h| mine.contains(h))
                 });
             if here {
-                want.insert(v.id.clone(), v.disk());
+                for d in std::iter::once(v.disk()).chain(v.other_disk().cloned()) {
+                    want.insert(d.id.clone(), d);
+                }
             }
         }
     }

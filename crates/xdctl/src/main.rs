@@ -230,6 +230,17 @@ enum VolumeCmd {
     Detach {
         id: String,
     },
+    /// Move a volume to another host's ABE while its VM uses it. `ls` shows
+    /// the progress; the old copy stays until `drop-copy`.
+    Move {
+        id: String,
+        #[arg(long)]
+        host: String,
+    },
+    /// Delete the old copy a move left, or stop a move.
+    DropCopy {
+        id: String,
+    },
     /// Grow a volume to a size (never shrinks; needs abe 0.7.2 or later).
     /// An attached VM sees the bigger disk within a tick or two; its
     /// filesystem is the guest's to grow (abe-csi does that for a PVC).
@@ -2194,6 +2205,18 @@ fn main() -> Result<()> {
             )?)?,
             VolumeCmd::Detach { id } => {
                 out(api.call(Method::POST, &format!("/volumes/{id}/detach"), None)?)?
+            }
+            VolumeCmd::Move { id, host } => out(api.call(
+                Method::POST,
+                &format!("/volumes/{id}/move"),
+                Some(serde_json::json!({ "host": host })),
+            )?)?,
+            VolumeCmd::DropCopy { id } => {
+                api.call(Method::DELETE, &format!("/volumes/{id}/copy"), None)?;
+                let v = api.call(Method::GET, &format!("/volumes/{id}"), None)?;
+                if v.get("spare").is_some() {
+                    println!("the VM still has it: run this again in a few seconds");
+                }
             }
             VolumeCmd::Grow { id, gib } => out(api.call(
                 Method::POST,

@@ -97,6 +97,18 @@ pub trait Hypervisor: Send + Sync + 'static {
     /// hot-plug). Idempotent: called every tick while the attachment is
     /// wanted, so a host reboot or a recreated domain heals itself.
     /// Returns the libvirt target (`vdc`, ...).
+    /// Copy an attached volume to `vol.moving` while the VM uses it, one step
+    /// a call. `None`: both disks are the same now, and stay so.
+    fn copy_volume(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        vol: &Volume,
+        target: &str,
+    ) -> impl Future<Output = Result<Option<String>>> + Send {
+        let _ = (host, vm, vol, target);
+        async { bail!("cannot move volumes here") }
+    }
     fn attach_volume(
         &self,
         host: &Host,
@@ -381,6 +393,119 @@ impl Virsh {
         }
         size_sync::record(&vol.id, have);
         Ok(())
+    }
+
+    /// Have QEMU copy the disk at `target` to `to`, and report how far it
+    /// is; `None` once every write goes to both.
+    async fn copy_step(
+        &self,
+        host: &Host,
+        vm: Option<&Vm>,
+        dom: &str,
+        target: &str,
+        to: &Disk,
+    ) -> Result<Option<String>> {
+        let xml = self.run(&host.uri, &["dumpxml", dom]).await?;
+        let disk = disk_xml(&xml, target).with_context(|| format!("{dom} has no {target}"))?;
+        if disk.contains("<mirror ") {
+            if disk.contains("ready='yes'") {
+                return Ok(None);
+            }
+            let info = self
+                .run(&host.uri, &["blockjob", dom, target, "--info"])
+                .await?;
+            let pct = info.split_once('[').and_then(|(_, r)| r.split_once(']'));
+            return Ok(Some(pct.map_or("0 %", |(p, _)| p.trim()).to_string()));
+        }
+        // Without it empty space would be written out in full.
+        if !disk.contains("detect_zeroes='unmap'") {
+            bail!("plugged in by an older xdebbie: detach and attach it once, then it can move");
+        }
+        let mut to = to.clone();
+        self.claim_connect(&mut to, vm, &format!("the copy of {target} of {dom}"))
+            .await?;
+        let dev = self
+            .nvme
+            .wait_dev(&to, std::time::Duration::from_secs(15))
+            .await?;
+        let f = tempfile::Builder::new().suffix(".xml").tempfile()?;
+        let dest = format!(
+            "<disk type='block'><driver name='qemu' type='raw'/><source dev='{dev}'/></disk>"
+        );
+        tokio::fs::write(f.path(), dest).await?;
+        self.run(
+            &host.uri,
+            &[
+                "blockcopy",
+                dom,
+                target,
+                "--xml",
+                p(f.path()),
+                "--reuse-external",
+                "--transient-job",
+                "--synchronous-writes",
+                "--bandwidth",
+                COPY_MIB_S,
+            ],
+        )
+        .await?;
+        tracing::info!(%dom, %target, to = %to.id, "copying a volume");
+        Ok(Some("0 %".into()))
+    }
+
+    async fn stop_copy(&self, host: &Host, dom: &str, target: &str) -> Result<()> {
+        let xml = self.run(&host.uri, &["dumpxml", dom]).await?;
+        if disk_xml(&xml, target).is_some_and(|d| d.contains("<mirror ")) {
+            self.run(&host.uri, &["blockjob", dom, target, "--abort"])
+                .await?;
+        }
+        Ok(())
+    }
+
+    async fn let_go(&self, d: &Disk) -> Result<()> {
+        if self.nvme.connected(d.nqn()) {
+            self.nvme.disconnect(d.nqn()).await?;
+            self.guard.forget(&d.id);
+            self.release_claim(d).await;
+        }
+        Ok(())
+    }
+
+    /// Finish a move, or a stopped one: the VM ends up on `vol.disk()` only.
+    /// The target, if it had the other disk until now.
+    ///
+    /// The record names the new disk before the VM is switched to it, when
+    /// both hold the same. A VM that restarted in between is on the old disk
+    /// and has written to it since, so that one is copied again.
+    async fn settle(
+        &self,
+        host: &Host,
+        vm: Option<&Vm>,
+        dom: &str,
+        blk: &[(String, String)],
+        vol: &Volume,
+    ) -> Result<Option<String>> {
+        let Some(spare) = vol.spare.as_ref().filter(|s| !s.free).map(|s| &s.disk) else {
+            return Ok(None);
+        };
+        let on = |d: &Disk| {
+            let dev = d.dev_path();
+            blk.iter().find(|(_, s)| *s == dev).map(|(t, _)| t.clone())
+        };
+        let switched = on(spare);
+        if let Some(t) = &switched {
+            let what = format!("the old disk of volume {}", vol.id);
+            self.claim_connect(&mut spare.clone(), vm, &what).await?;
+            if let Some(pct) = self.copy_step(host, vm, dom, t, &vol.disk()).await? {
+                bail!("switching to the new disk: {pct}");
+            }
+            self.run(&host.uri, &["blockjob", dom, t, "--pivot"])
+                .await?;
+            tracing::info!(%dom, volume = %vol.id, "switched to the new disk");
+        } else if let Some(t) = on(&vol.disk()) {
+            self.stop_copy(host, dom, &t).await?;
+        }
+        Ok(switched)
     }
 
     async fn run(&self, uri: &str, args: &[&str]) -> Result<String> {
@@ -1571,11 +1696,23 @@ pub fn free_target(used: &[String]) -> Option<String> {
         .find(|t| !used.contains(t))
 }
 
+/// How fast a volume is copied: about half of a gigabit network.
+const COPY_MIB_S: &str = "60";
+
+/// The `<disk>` of a domain's XML that is plugged in at `target`.
+fn disk_xml<'a>(xml: &'a str, target: &str) -> Option<&'a str> {
+    let at = format!("<target dev='{target}'");
+    xml.split("<disk ")
+        .skip(1)
+        .filter_map(|d| d.split("</disk>").next())
+        .find(|d| d.contains(&at))
+}
+
 /// Hot-plug XML for a volume; same driver settings as the provisioned disks.
 pub fn volume_disk_xml(vol: &Volume, target: &str) -> String {
     format!(
         r#"<disk type='block' device='disk'>
-  <driver name='qemu' type='raw' cache='none' io='native' discard='unmap'/>
+  <driver name='qemu' type='raw' cache='none' io='native' discard='unmap' detect_zeroes='unmap'/>
   <source dev='{dev}'/>
   <target dev='{target}' bus='virtio'/>
   <serial>{serial}</serial>
@@ -1622,7 +1759,7 @@ mod no_scsi_slot {
 pub fn volume_scsi_xml(vol: &Volume, target: &str, n: usize) -> String {
     format!(
         r#"<disk type='block' device='disk'>
-  <driver name='qemu' type='raw' cache='none' io='native' discard='unmap'/>
+  <driver name='qemu' type='raw' cache='none' io='native' discard='unmap' detect_zeroes='unmap'/>
   <source dev='{dev}'/>
   <target dev='{target}' bus='scsi'/>
   <serial>{serial}</serial>
@@ -2015,6 +2152,18 @@ impl Hypervisor for Virsh {
         Ok(())
     }
 
+    async fn copy_volume(
+        &self,
+        host: &Host,
+        vm: &Vm,
+        vol: &Volume,
+        target: &str,
+    ) -> Result<Option<String>> {
+        let to = vol.moving.as_ref().context("not being moved")?;
+        self.copy_step(host, Some(vm), &vm.domain_ref(), target, to)
+            .await
+    }
+
     async fn attach_volume(&self, host: &Host, vm: &Vm, vol: &Volume) -> Result<String> {
         if !uri_is_local(&host.uri) {
             bail!(
@@ -2039,6 +2188,13 @@ impl Hypervisor for Virsh {
             .await?;
         let dom = vm.domain_ref();
         let blk = parse_domblklist(&self.run(&host.uri, &["domblklist", &dom]).await?);
+        let switched = self.settle(host, Some(vm), &dom, &blk, vol).await?;
+        if let Some(s) = vol.spare.as_ref().filter(|s| !s.free) {
+            self.let_go(&s.disk).await?;
+        }
+        if let Some(t) = switched {
+            return Ok(t);
+        }
         if let Some((t, _)) = blk.iter().find(|(_, src)| *src == dev) {
             // Plugged in already: the guest sees the size the volume has now
             // (a grow: `POST /volumes/{id}/grow` raised `vol.bytes`).
@@ -2274,6 +2430,12 @@ impl Hypervisor for Virsh {
                     .run(&host.uri, &["domblklist", dom, "--inactive"])
                     .await?,
             );
+            self.settle(host, None, dom, &now, vol).await?;
+            if vol.moving.is_some()
+                && let Some((t, _)) = now.iter().find(|(_, src)| *src == dev)
+            {
+                self.stop_copy(host, dom, t).await?;
+            }
             for (t, how) in unplug_steps(&now, &saved, &dev) {
                 self.run(&host.uri, &["detach-disk", dom, &t, how])
                     .await
@@ -2281,8 +2443,11 @@ impl Hypervisor for Virsh {
                 tracing::info!(vm = %att.vm, volume = %vol.id, target = %t, "detached volume");
             }
         }
+        if let Some(d) = vol.other_disk() {
+            self.let_go(d).await?;
+        }
         self.nvme.disconnect(vol.disk().nqn()).await?;
-        self.guard.forget(&vol.id);
+        self.guard.forget(&vol.disk().id);
         // Let the box its next VM is on take it (abe >= 0.13).
         self.release_claim(&vol.disk()).await;
         Ok(())
@@ -2555,6 +2720,9 @@ mod tests {
             attached: None,
             message: None,
             deleting: false,
+            disk_id: None,
+            moving: None,
+            spare: None,
             created: now,
             updated: now,
         };

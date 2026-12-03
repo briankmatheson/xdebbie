@@ -181,6 +181,8 @@ pub fn router(app: App) -> Router {
         .route("/volumes/{id}/attach", post(attach_volume))
         .route("/volumes/{id}/detach", post(detach_volume))
         .route("/volumes/{id}/grow", post(grow_volume))
+        .route("/volumes/{id}/move", post(move_volume))
+        .route("/volumes/{id}/copy", axum::routing::delete(drop_copy))
         .route("/qos", get(qos))
         .route("/shares", get(list_shares))
         .route("/token/rotate", post(rotate_token))
@@ -874,6 +876,12 @@ async fn qos(State(a): State<App>) -> Json<serde_json::Value> {
         };
         hosts.insert(name, state);
     }
+    // A moved volume goes by its own id, not its disk's.
+    for v in a.store.read().await.volumes.values() {
+        if let Some(q) = v.disk_id.as_ref().and_then(|d| volumes.remove(d)) {
+            volumes.insert(v.id.clone(), q);
+        }
+    }
     let none = hosts.is_empty();
     let v = serde_json::json!({"volumes": volumes, "hosts": hosts});
     // nothing asked, nothing to spare: a host registered now shows at once
@@ -1562,6 +1570,9 @@ async fn create_volume(
         attached: None,
         message: None,
         deleting: false,
+        disk_id: None,
+        moving: None,
+        spare: None,
         created: now,
         updated: now,
     };
@@ -1605,10 +1616,13 @@ async fn delete_volume(State(a): State<App>, Path(id): Path<String>) -> R<Status
     let Some(vol) = vol else {
         return Ok(StatusCode::NO_CONTENT);
     };
-    a.abe
-        .delete(&vol.server, &vol.id)
-        .await
-        .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    let copies = vol.moving.iter().chain(vol.spare.iter().map(|s| &s.disk));
+    for d in copies.chain([&vol.disk()]) {
+        a.abe
+            .delete(&d.server, &d.id)
+            .await
+            .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    }
     a.store
         .update(|s| {
             s.volumes.remove(&id);
@@ -1647,6 +1661,9 @@ async fn grow_volume(
     if req.bytes <= vol.bytes {
         return Ok((StatusCode::OK, Json(vol)));
     }
+    if vol.other_disk().is_some() {
+        return Err(conflict("volume is being moved; grow it after that"));
+    }
     let can = a
         .abe
         .has(&vol.server, "grow")
@@ -1661,15 +1678,19 @@ async fn grow_volume(
             ),
         ));
     }
-    let g = a.abe.grow(&vol.server, &id, req.bytes).await.map_err(|e| {
-        let code = match abe::http_status(&e) {
-            Some(404) => StatusCode::NOT_FOUND,
-            Some(409) => StatusCode::CONFLICT,
-            Some(503) | Some(507) => StatusCode::INSUFFICIENT_STORAGE,
-            _ => StatusCode::BAD_GATEWAY,
-        };
-        ApiErr(code, format!("{e:#}"))
-    })?;
+    let g = a
+        .abe
+        .grow(&vol.server, &vol.disk().id, req.bytes)
+        .await
+        .map_err(|e| {
+            let code = match abe::http_status(&e) {
+                Some(404) => StatusCode::NOT_FOUND,
+                Some(409) => StatusCode::CONFLICT,
+                Some(503) | Some(507) => StatusCode::INSUFFICIENT_STORAGE,
+                _ => StatusCode::BAD_GATEWAY,
+            };
+            ApiErr(code, format!("{e:#}"))
+        })?;
     if g.bytes < req.bytes {
         return Err(ApiErr(
             StatusCode::BAD_GATEWAY,
@@ -1692,6 +1713,126 @@ async fn grow_volume(
         .await??;
     tracing::info!(%id, server = %vol.server, from = g.from, bytes = grown.bytes, "grew volume");
     Ok((StatusCode::OK, Json(grown)))
+}
+
+#[derive(Deserialize)]
+struct MoveVolume {
+    /// The host whose ABE should hold it.
+    host: String,
+}
+
+/// Move an attached volume to another host's ABE while its VM uses it. The
+/// reconciler copies it and switches the VM over; `message` has the progress.
+/// The old disk stays until [`drop_copy`].
+async fn move_volume(
+    State(a): State<App>,
+    Path(id): Path<String>,
+    Json(req): Json<MoveVolume>,
+) -> R<(StatusCode, Json<Volume>)> {
+    let find = || async {
+        a.store
+            .read()
+            .await
+            .volumes
+            .remove(&id)
+            .ok_or_else(|| nf("volume"))
+    };
+    let name = find().await?.name;
+    let _g = a.volume_names.lock(name.clone()).await;
+    let vol = find().await?;
+    if vol.deleting {
+        return Err(conflict("volume is being deleted"));
+    }
+    if vol.moving.is_some() || vol.spare.is_some() {
+        return Err(conflict(
+            "it has a copy from another move: delete that first (xdctl volume drop-copy)",
+        ));
+    }
+    if vol.attached.is_none() {
+        return Err(conflict(
+            "attach it to a running VM first: the VM's box copies it",
+        ));
+    }
+    let st = a.store.read().await;
+    let host = choose_abe_host(
+        &st,
+        Some(&req.host),
+        vol.bytes,
+        Utc::now(),
+        a.cfg.host_stale_secs,
+        &ledger_totals(&a.abe_ledger),
+    )?;
+    let server = host.abe.clone().unwrap_or_default();
+    if server == vol.server {
+        return Err(conflict(format!("it is on {} already", host.name)));
+    }
+    let _res = Reservation::take(&a.abe_ledger, &host.name, vol.bytes);
+    let gone = |e: anyhow::Error| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}"));
+    let e = a
+        .abe
+        .create_named(&server, vol.bytes, &abe::volume_abe_name(&name))
+        .await
+        .map_err(gone)?;
+    let to = xdebbie_core::Disk {
+        id: e.id,
+        traddr: e.traddr,
+        port: e.port,
+        bytes: e.bytes.unwrap_or(vol.bytes),
+        server,
+        ..vol.disk()
+    };
+    // QEMU copies to a disk of the same size only.
+    if to.bytes != vol.bytes {
+        if !e.existing {
+            a.abe.delete(&to.server, &to.id).await.map_err(gone)?;
+        }
+        return Err(conflict(format!(
+            "{} made it {} bytes, not {}",
+            host.name, to.bytes, vol.bytes
+        )));
+    }
+    tracing::info!(%id, from = %vol.server, to = %to.server, disk = %to.id, "moving volume");
+    mutate_volume(&a, &id, |_, v| {
+        v.moving = Some(to);
+        Ok(())
+    })
+    .await
+}
+
+/// Delete the disk a move left, or stop the move. 202: the VM's box has to
+/// let go of it first, ask again.
+async fn drop_copy(State(a): State<App>, Path(id): Path<String>) -> R<StatusCode> {
+    let spare = a
+        .store
+        .update(|s| {
+            let v = s.volumes.get_mut(&id).ok_or_else(|| nf("volume"))?;
+            if let Some(disk) = v.moving.take() {
+                let free = v.attached.is_none() && v.attach_to.is_none();
+                v.spare = Some(xdebbie_core::Spare { disk, free });
+                v.updated = Utc::now();
+            }
+            Ok::<_, ApiErr>(v.spare.clone())
+        })
+        .await??;
+    let Some(spare) = spare else {
+        return Ok(StatusCode::NO_CONTENT);
+    };
+    if !spare.free {
+        return Ok(StatusCode::ACCEPTED);
+    }
+    a.abe
+        .delete(&spare.disk.server, &spare.disk.id)
+        .await
+        .map_err(|e| ApiErr(StatusCode::BAD_GATEWAY, format!("{e:#}")))?;
+    a.store
+        .update(|s| {
+            if let Some(v) = s.volumes.get_mut(&id) {
+                v.spare = None;
+            }
+        })
+        .await?;
+    tracing::info!(%id, server = %spare.disk.server, disk = %spare.disk.id, "deleted the disk a move left");
+    Ok(StatusCode::NO_CONTENT)
 }
 
 async fn mutate_volume(
@@ -1921,6 +2062,9 @@ mod tests {
                         attached: None,
                         message: None,
                         deleting: false,
+                        disk_id: None,
+                        moving: None,
+                        spare: None,
                         created: now,
                         updated: now,
                     },

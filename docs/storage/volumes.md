@@ -96,6 +96,23 @@ Where the volume is attached, the VM's host passes the new size to the
 guest (`virsh blockresize`) within a pass or two. Growing the filesystem
 is the guest's job; abe-csi does it for a PVC.
 
+## Move a volume to another host
+
+```bash
+xdctl volume move VOLUME_ID --host HOST
+xdctl volume ls                        # the progress, under MESSAGE
+xdctl volume drop-copy VOLUME_ID       # once the app works: delete the old disk
+```
+
+The VM keeps running, and the volume keeps its id. QEMU copies the disk at
+up to 60 MiB/s; when both disks hold the same, the VM is switched to the new
+one. `drop-copy` during a move stops it.
+
+- Every box needs xdebbie 0.30 or later.
+- The volume must be attached to a running VM. One plugged in by an older
+  xdebbie has to be detached and attached once first.
+- Until the move is over, the volume cannot grow and its VM cannot move.
+
 ## QoS
 
 abe 0.7.0 and later run an IOPS arbiter. `GET /v1/qos` merges every host's
