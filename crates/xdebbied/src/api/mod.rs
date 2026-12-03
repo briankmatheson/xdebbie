@@ -874,8 +874,12 @@ async fn qos(State(a): State<App>) -> Json<serde_json::Value> {
         };
         hosts.insert(name, state);
     }
+    let none = hosts.is_empty();
     let v = serde_json::json!({"volumes": volumes, "hosts": hosts});
-    *c = Some((std::time::Instant::now(), v.clone()));
+    // nothing asked, nothing to spare: a host registered now shows at once
+    if !none {
+        *c = Some((std::time::Instant::now(), v.clone()));
+    }
     Json(v)
 }
 
@@ -891,7 +895,10 @@ async fn get_host(State(a): State<App>, Path(n): Path<String>) -> R<Json<Host>> 
         .map(Json)
         .ok_or_else(|| nf("host"))
 }
-/// Upsert. Runtime fields (capacity, last_seen) are preserved.
+/// Upsert. Runtime fields (capacity, last_seen) and a cordon are preserved:
+/// every box re-sends its own record each minute. So is the agent when the
+/// new record has none (an older release's bootstrap): without it the leader
+/// would drive that box itself.
 async fn put_host(
     State(a): State<App>,
     Path(n): Path<String>,
@@ -907,6 +914,10 @@ async fn put_host(
                 h.capacity = old.capacity;
                 h.abe_capacity = old.abe_capacity.clone();
                 h.last_seen = old.last_seen;
+                h.cordoned |= old.cordoned;
+                if h.agent.is_none() {
+                    h.agent = old.agent.clone();
+                }
                 StatusCode::OK
             } else {
                 StatusCode::CREATED
@@ -2206,6 +2217,40 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(put.status(), 403);
+    }
+
+    /// A box re-sends its record every minute, and its bootstrap once per
+    /// upgrade (before 0.28.2 without the agent): neither may undo a cordon
+    /// or leave the leader driving that box itself.
+    #[tokio::test]
+    async fn re_registering_keeps_the_agent_and_the_cordon() {
+        let dir = tempfile::tempdir().unwrap();
+        let url = spawn(
+            Leadership::standalone("box", "http://box:23443"),
+            Store::open(dir.path().join("s.json")).unwrap(),
+        )
+        .await;
+        let c = reqwest::Client::new();
+        let put = |agent: Option<&str>| {
+            c.put(format!("{url}/v1/hosts/b5"))
+                .bearer_auth("secret")
+                .json(&serde_json::json!({
+                    "name": "b5", "uri": "qemu+tls://203.0.113.5/system", "agent": agent}))
+                .send()
+        };
+        assert_eq!(put(Some("https://b5:23443")).await.unwrap().status(), 201);
+        let r = c
+            .post(format!("{url}/v1/hosts/b5/cordon"))
+            .bearer_auth("secret")
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success());
+        for agent in [None, Some("https://b5:23443")] {
+            let h: Host = put(agent).await.unwrap().json().await.unwrap();
+            assert_eq!(h.agent.as_deref(), Some("https://b5:23443"));
+            assert!(h.cordoned);
+        }
     }
 
     /// The real thing: HTTPS with client certificates, this box holding the

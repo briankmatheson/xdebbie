@@ -7,6 +7,17 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.28.2] - 2026-12-03
+
+### Fixed
+- Upgrading a joined box re-registered it without its agent, so for a few
+  seconds the leader drove that box itself and tried to claim its abe
+  volumes ("claim refused" alarms; abe refused them). Bootstrap now sends
+  the agent, the leader keeps the one it knows, and a box never claims or
+  connects an abe disk for a VM on another box.
+- `xdctl host cordon` (and `drain`) on a box that does not lead was undone
+  within a minute, when that box next re-sent its record.
+
 ## [0.28.1] - 2026-12-02
 
 ### Fixed
