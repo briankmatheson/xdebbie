@@ -74,12 +74,13 @@ The examples use box 0, underlay address `10.22.0.1`. On box N use
    sudo systemctl restart xdebbied
    ```
 
-4. Check the firewall. Bootstrap (run on every start) opens abe's API port
-   and its export range (`abe_port_min`..`abe_port_max`, 23000-23999) on
-   the underlay, from the underlay network, to the `abe` URL's address
-   only, because that address is on the underlay:
+4. Open the firewall. Bootstrap opens abe's API port and its export range
+   (`abe_port_min`..`abe_port_max`, 23000-23999) on the underlay, from the
+   underlay network, to the `abe` URL's address only, because that address
+   is on the underlay. A restart does not run it, so run it now:
 
    ```bash
+   sudo xdebbied bootstrap
    sudo ufw status | grep 'xdebbie abe'
    ```
 
