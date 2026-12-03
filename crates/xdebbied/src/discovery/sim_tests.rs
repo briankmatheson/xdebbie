@@ -96,6 +96,31 @@ async fn boxes_find_each_other_and_rewrite_unresolvable_urls() {
     assert!(urls.contains(&v[2].api_url), "{urls:?}");
 }
 
+/// A peer is dialled at its mesh address while its API answers there, and
+/// at its LAN address otherwise. The mesh came up after both daemons did.
+#[tokio::test(start_paused = true)]
+async fn peers_are_dialled_over_the_mesh_while_it_works() {
+    let lan = Lan::new();
+    let a = lan.spawn(Spec::new("a", 1));
+    let b = lan.spawn(Spec::new("b", 2));
+    let url = async || a.leadership.peers().await[0].api_url.clone();
+    run_for(secs(6)).await;
+    assert_eq!(url().await, b.api_url);
+
+    b.mesh.write().unwrap().me = Some([10, 22, 2, 1].into());
+    run_for(secs(6)).await;
+    assert_eq!(url().await, b.api_url, "not seen to answer there yet");
+
+    let at = std::net::SocketAddr::from(([10, 22, 2, 1], 23443));
+    a.mesh.write().unwrap().up.insert(at);
+    run_for(secs(6)).await;
+    assert_eq!(url().await, "https://10.22.2.1:23443");
+
+    a.mesh.write().unwrap().up.clear();
+    run_for(secs(6)).await;
+    assert_eq!(url().await, b.api_url);
+}
+
 #[tokio::test(start_paused = true)]
 async fn everything_sent_is_signed_and_on_schedule() {
     let lan = Lan::new();

@@ -421,7 +421,15 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
             }
         });
     }
+    let mesh_view = discovery::mesh::Shared::default();
+    tokio::spawn(discovery::mesh::run(
+        mesh.clone(),
+        mesh_view.clone(),
+        cfg.http_client(std::time::Duration::from_secs(5)),
+        api_url.clone(),
+    ));
     let discovery_cfg = discovery::DiscoveryConfig {
+        mesh: mesh_view,
         enable_discovery: cfg.enable_discovery,
         multicast_addr: cfg.multicast_addr.clone(),
         api_url: api_url.clone(),
