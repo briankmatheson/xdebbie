@@ -27,7 +27,11 @@
 use std::{collections::HashMap, sync::Arc};
 
 use anyhow::{Context, Result, bail};
-use axum::{Json, Router, extract::State, routing::post};
+use axum::{
+    Json, Router,
+    extract::State,
+    routing::{get, post},
+};
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use xdebbie_core::{AbeCapacity, Address, ApiError, Attachment, Capacity, Disk, Host, Vm, Volume};
 
@@ -862,6 +866,7 @@ pub fn router<H: Hypervisor>(api: AgentApi<H>) -> Router {
         )
         .route("/agent/move-back", post(move_back::<H>))
         .route("/agent/move-done", post(move_done::<H>))
+        .route("/agent/image/{name}", get(image::<H>))
         .with_state(api)
 }
 
@@ -1037,6 +1042,19 @@ async fn move_state<H: Hypervisor>(
         .map_err(|e| ApiErr::internal(format!("{}: {e}", path.display())))?;
     let body = axum::body::Body::from_stream(tokio_util::io::ReaderStream::new(f));
     Ok(axum::response::Response::new(body))
+}
+/// A base image, for a box that lacks it (images.rs).
+async fn image<H: Hypervisor>(
+    State(a): State<AgentApi<H>>,
+    axum::extract::Path(name): axum::extract::Path<String>,
+) -> Result<axum::response::Response, ApiErr> {
+    let r = async {
+        let name = crate::images::name(&name)?;
+        let host = a.cfg.hosts.first().context("no [[hosts]] here")?;
+        let (path, format) = a.hv.image_source(host, name).await?;
+        crate::images::send(&path, format).await
+    };
+    r.await.map_err(err)
 }
 /// The saved memory of a VM moving in (the body), its [`MoveReq`] in the
 /// [`MOVE_HEADER`] header.

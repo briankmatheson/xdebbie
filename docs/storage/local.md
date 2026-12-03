@@ -79,8 +79,12 @@ Do this on every host.
 
 ## Base images
 
-A base image must exist on every host a VM may land on, under the same
-name. Debian's cloud images work.
+Put a base image on the leader (`xdctl leader`). A box that is asked to
+make a VM from an image it lacks downloads it from the leader first, which
+takes about a minute, and keeps it. Debian's cloud images work.
+
+A box that has an image never looks for a newer one: replace it there by
+hand, or use a new name.
 
 The image must boot without a screen you can see. VMs have a serial
 console and a virtio video device with VNC on the host's `127.0.0.1`; an

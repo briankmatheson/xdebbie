@@ -12,7 +12,7 @@ walk-through is [A Kubernetes cluster with capx](../getting-started/kubernetes.m
 
 - A management cluster with Cluster API core and the kubeadm providers.
 - The credentials Secret from the walk-through (`url`, `token`, `ca`).
-- A node image on every host ([Base images](../storage/local.md#base-images)).
+- A node image on the leader ([Base images](../storage/local.md#base-images)).
 
 ## The resources
 
@@ -35,7 +35,7 @@ walk-through is [A Kubernetes cluster with capx](../getting-started/kubernetes.m
 | Field | Meaning |
 |---|---|
 | `vcpus`, `memoryMib`, `diskGib` | size |
-| `image` | base image, on every host |
+| `image` | base image, on the leader |
 | `dataDiskGib` | optional second disk |
 | `storage` | `local` (default) or `abe` |
 | `hostSelector` | host labels the VM's host must carry |

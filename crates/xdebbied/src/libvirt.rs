@@ -51,6 +51,17 @@ pub trait Hypervisor: Send + Sync + 'static {
         let _ = (host, disks);
         async { Ok(false) }
     }
+    /// Where a base image is on this box, and its format, for a box that
+    /// lacks it.
+    fn image_source(
+        &self,
+        host: &Host,
+        image: &str,
+    ) -> impl Future<Output = Result<(String, &'static str)>> + Send {
+        let _ = host;
+        let e = anyhow::anyhow!("no image {image} here");
+        async { Err(e) }
+    }
     fn state(&self, host: &Host, vm: &Vm) -> impl Future<Output = Result<Option<DomState>>> + Send;
     /// Allocate and attach the VM's network disks (`storage = abe`) before
     /// `provision`. Appends to `disks` as it goes, so the reconciler can
@@ -482,6 +493,9 @@ impl Virsh {
         }
         // Use LVM if configured
         if let Some(ref lvm) = self.lvm {
+            if !lvm.lv_exists(&format!("{}-root", vm.domain_name()))? {
+                self.base_image(host, &vm.spec.image).await?;
+            }
             let _device = lvm
                 .create_root_disk(&vm.domain_name(), &vm.spec.image, vm.spec.disk_gib)
                 .map_err(|e| anyhow::anyhow!("creating LVM root disk: {:#}", e))?;
@@ -493,6 +507,7 @@ impl Virsh {
         if self.vol_exists(host, &vol).await {
             return Ok(());
         }
+        self.base_image(host, &vm.spec.image).await?;
         let size = format!("{}G", vm.spec.disk_gib);
         let backing_vol = format!("{}.qcow2", vm.spec.image);
         self.run(
@@ -515,9 +530,90 @@ impl Virsh {
         Ok(())
     }
 
-    /// Where the base image lives on this host and in what format, for
-    /// filling an ABE root disk.
+    /// Where the base image lives on this host and in what format,
+    /// downloaded from the leader first when it is missing.
     async fn base_image(&self, host: &Host, image: &str) -> Result<(String, &'static str)> {
+        let missing = match self.find_image(host, image).await {
+            Ok(found) => return Ok(found),
+            Err(e) => e,
+        };
+        let Some(puller) = crate::images::PULLER.get() else {
+            return Err(missing);
+        };
+        if !uri_is_local(&host.uri) {
+            return Err(missing);
+        }
+        let key = ("image".to_string(), image.to_string());
+        let _g = self.base_locks.lock(key).await;
+        if let Ok(found) = self.find_image(host, image).await {
+            return Ok(found);
+        }
+        let (file, format) = puller
+            .fetch(image)
+            .await
+            .with_context(|| format!("{missing:#}"))?;
+        self.keep_image(host, image, p(file.path()), &format)
+            .await
+            .with_context(|| format!("keeping image {image}"))?;
+        tracing::info!(%image, "base image downloaded");
+        self.find_image(host, image).await
+    }
+
+    /// Put a downloaded image where [`Self::find_image`] looks. It gets its
+    /// name last, so a half-written one is never used.
+    async fn keep_image(&self, host: &Host, image: &str, file: &str, format: &str) -> Result<()> {
+        let name = crate::images::name(image)?;
+        if let Some(lvm) = &self.lvm {
+            let bytes = self.nvme.virtual_size(file, format).await?;
+            let part = lvm.new_image(name, bytes)?;
+            let zeros = ["-n", "-O", "raw", "--target-is-zero", "-S", "4k"];
+            return match self.convert(format, &zeros, file, &part).await {
+                Ok(()) => lvm.name_image(name),
+                Err(e) => {
+                    lvm.drop_image_part(name);
+                    Err(e)
+                }
+            };
+        }
+        let pool = self
+            .run(&host.uri, &["pool-dumpxml", &host.storage_pool])
+            .await?;
+        let dir = pool
+            .split_once("<path>")
+            .and_then(|(_, r)| r.split_once("</path>"))
+            .map(|(d, _)| Path::new(d.trim()).to_path_buf())
+            .with_context(|| format!("pool {} has no directory", host.storage_pool))?;
+        let part = dir.join(format!(".{name}.part"));
+        let mut kept = self.convert(format, &["-O", "qcow2"], file, p(&part)).await;
+        if kept.is_ok() {
+            kept = tokio::fs::rename(&part, dir.join(format!("{name}.qcow2")))
+                .await
+                .context("naming the image");
+        }
+        if kept.is_err() {
+            let _ = tokio::fs::remove_file(&part).await;
+        }
+        kept?;
+        self.run(&host.uri, &["pool-refresh", &host.storage_pool])
+            .await
+            .map(drop)
+    }
+
+    async fn convert(&self, format: &str, args: &[&str], from: &str, to: &str) -> Result<()> {
+        let out = tokio::process::Command::new(&self.nvme.qemu_img_bin)
+            .args(["convert", "-f", format])
+            .args(args)
+            .args([from, to])
+            .output()
+            .await
+            .context("running qemu-img")?;
+        if !out.status.success() {
+            bail!("qemu-img: {}", String::from_utf8_lossy(&out.stderr).trim());
+        }
+        Ok(())
+    }
+
+    async fn find_image(&self, host: &Host, image: &str) -> Result<(String, &'static str)> {
         if let Some(ref lvm) = self.lvm {
             let lv = if image.starts_with("base-") {
                 image.to_string()
@@ -1650,6 +1746,9 @@ pub fn uri_is_local(uri: &str) -> bool {
 }
 
 impl Hypervisor for Virsh {
+    async fn image_source(&self, host: &Host, image: &str) -> Result<(String, &'static str)> {
+        self.find_image(host, image).await
+    }
     async fn inventory(&self, host: &Host) -> Result<Capacity> {
         let (cpus, memory_mib) = parse_nodeinfo(&self.run(&host.uri, &["nodeinfo"]).await?)?;
         let _ = self
