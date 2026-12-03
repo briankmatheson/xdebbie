@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Bootstrap could not turn on libvirt's TLS port while libvirtd was running,
+  so other boxes could not reach a new box's libvirt and VMs could not move
+  to it.
+
 ## [0.29.0] - 2026-12-03
 
 ### Changed

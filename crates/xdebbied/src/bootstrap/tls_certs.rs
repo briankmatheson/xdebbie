@@ -206,38 +206,50 @@ fn tls_socket_active() -> bool {
         .unwrap_or(false)
 }
 
-/// Socket activation: the socket must be up before the service starts, so
-/// enable+start it, then restart the service to pick it up. Running VMs
-/// are separate processes and are not affected.
+/// systemd refuses to start the TLS socket while libvirtd runs, and any
+/// client wakes libvirtd through its other sockets: stop them all, then
+/// start the sockets before the service. Running VMs are separate processes
+/// and are not affected.
 fn restart_libvirtd_tls() -> Result<()> {
+    const TLS: &str = "libvirtd-tls.socket";
+    const SOCKETS: [&str; 3] = [
+        "libvirtd.socket",
+        "libvirtd-ro.socket",
+        "libvirtd-admin.socket",
+    ];
+    let systemctl = |verb: &str, units: &[&str]| -> Result<()> {
+        let out = Command::new("systemctl")
+            .arg(verb)
+            .args(units)
+            .output()
+            .context("systemctl")?;
+        if !out.status.success() {
+            warn!(
+                "  systemctl {verb} {}: {}",
+                units.join(" "),
+                String::from_utf8_lossy(&out.stderr).trim()
+            );
+        }
+        Ok(())
+    };
+    systemctl("enable", &[TLS])?;
+    systemctl("stop", &["libvirtd.service"])?;
+    systemctl("stop", &SOCKETS)?;
+    // A client may have woken it between the two.
+    systemctl("stop", &["libvirtd.service"])?;
     let _ = Command::new("systemctl")
-        .args(["reset-failed", "libvirtd-tls.socket"])
+        .args(["reset-failed", TLS])
         .status();
-    let sock = Command::new("systemctl")
-        .args(["enable", "--now", "libvirtd-tls.socket"])
-        .output()
-        .context("systemctl")?;
-    if !sock.status.success() {
-        warn!(
-            "  Could not enable libvirtd-tls.socket: {}",
-            String::from_utf8_lossy(&sock.stderr).trim()
-        );
-        return Ok(());
-    }
-    let svc = Command::new("systemctl")
-        .args(["restart", "libvirtd.service"])
-        .output()
-        .context("systemctl")?;
-    if svc.status.success() {
+    systemctl("start", &[TLS])?;
+    systemctl("start", &SOCKETS)?;
+    systemctl("start", &["libvirtd.service"])?;
+    if tls_socket_active() {
         info!(
             "  ✓ libvirtd restarted with TLS on {}",
             libvirtd_listen_addr().unwrap_or_else(|| "all addresses".into())
         );
     } else {
-        warn!(
-            "  libvirtd restart failed: {}",
-            String::from_utf8_lossy(&svc.stderr).trim()
-        );
+        warn!("  {TLS} is not running: other boxes cannot reach this box's libvirt");
     }
     Ok(())
 }
