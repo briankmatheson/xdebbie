@@ -11,6 +11,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Added
 - A box that lacks a VM's base image downloads it from the leader.
+- `xdctl volume move ID --host HOST` moves a volume to another host's abe
+  while its VM uses it.
 
 ### Fixed
 - Bootstrap could not turn on libvirt's TLS port while libvirtd was running,

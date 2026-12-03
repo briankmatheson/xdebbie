@@ -470,8 +470,26 @@ pub struct Volume {
     /// it. Never attached again; a retried `DELETE` finishes the job.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub deleting: bool,
+    /// The id on abe of a volume that was moved to another one. `id` stays:
+    /// guests and CSI drivers know the volume by it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub disk_id: Option<String>,
+    /// A move: the disk it is being copied to.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub moving: Option<Disk>,
+    /// The disk a move (or a stopped one) left, until someone deletes it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub spare: Option<Spare>,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct Spare {
+    pub disk: Disk,
+    /// No VM has it any more: it may be deleted.
+    pub free: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -493,11 +511,29 @@ impl Volume {
             server: self.server.clone(),
             traddr: self.traddr.clone(),
             port: self.port.clone(),
-            id: self.id.clone(),
+            id: self.disk_id.as_ref().unwrap_or(&self.id).clone(),
             bytes: self.bytes,
             populated: true,
             origin: None,
         }
+    }
+    /// The copy `to` is whole: it is the volume from now on.
+    pub fn switch_to(&mut self, to: Disk) {
+        self.spare = Some(Spare {
+            disk: self.disk(),
+            free: false,
+        });
+        self.moving = None;
+        self.server = to.server;
+        self.traddr = to.traddr;
+        self.port = to.port;
+        self.disk_id = Some(to.id);
+    }
+    /// A disk of this volume that a VM may still have besides [`Self::disk`].
+    pub fn other_disk(&self) -> Option<&Disk> {
+        self.moving
+            .as_ref()
+            .or(self.spare.as_ref().filter(|s| !s.free).map(|s| &s.disk))
     }
     /// virtio-blk serial: the id truncated to what the guest can read, so
     /// the guest finds the disk at `/dev/disk/by-id/virtio-<serial>`.
@@ -1002,6 +1038,9 @@ mod disk_tests {
             attached: None,
             message: None,
             deleting: false,
+            disk_id: None,
+            moving: None,
+            spare: None,
             created: now,
             updated: now,
         };
