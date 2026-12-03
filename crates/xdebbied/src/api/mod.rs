@@ -1505,6 +1505,18 @@ async fn create_volume(
     State(a): State<App>,
     Json(req): Json<CreateVolume>,
 ) -> R<(StatusCode, Json<Volume>)> {
+    to_the_end(make_volume(a, req)).await
+}
+
+/// Run `f` to its end even if the client stops waiting: abe can take a
+/// minute or two to make a disk, and the record has to follow.
+async fn to_the_end<T: Send + 'static>(f: impl Future<Output = R<T>> + Send + 'static) -> R<T> {
+    tokio::spawn(f)
+        .await
+        .map_err(|e| ApiErr(StatusCode::INTERNAL_SERVER_ERROR, e.to_string()))?
+}
+
+async fn make_volume(a: App, req: CreateVolume) -> R<(StatusCode, Json<Volume>)> {
     if req.name.is_empty() || req.name.len() > 253 {
         return Err(bad("name is required"));
     }
@@ -1729,6 +1741,10 @@ async fn move_volume(
     Path(id): Path<String>,
     Json(req): Json<MoveVolume>,
 ) -> R<(StatusCode, Json<Volume>)> {
+    to_the_end(start_move(a, id, req)).await
+}
+
+async fn start_move(a: App, id: String, req: MoveVolume) -> R<(StatusCode, Json<Volume>)> {
     let find = || async {
         a.store
             .read()
@@ -2003,6 +2019,22 @@ mod tests {
         );
         assert_eq!(v["hosts"]["a"]["enabled"], true);
         assert!(v["hosts"]["b"]["error"].is_string(), "{v}");
+    }
+
+    #[tokio::test]
+    async fn a_volume_request_goes_on_when_its_client_leaves() {
+        let (tx, rx) = tokio::sync::oneshot::channel();
+        let slow = to_the_end(async move {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            tx.send(()).unwrap();
+            Ok(())
+        });
+        assert!(
+            tokio::time::timeout(Duration::from_millis(10), slow)
+                .await
+                .is_err()
+        );
+        rx.await.unwrap();
     }
 
     /// A fake abe for grow: `/version` lists `grow` when `can`, and

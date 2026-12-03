@@ -780,7 +780,14 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
             Err(e) => {
                 tracing::error!(vm = %vm.spec.name, to = %dst.name, "move failed: {e:#}; taking it back on {}", src.name);
                 match self.move_back_on(src, &out).await {
-                    Ok(()) => Err(e.context(format!("moving to {}; it runs on {} again", dst.name, src.name))),
+                    Ok(()) => {
+                        // It runs on the source: the copy of its memory on
+                        // the destination is of no use.
+                        if let Err(e) = self.move_done_on(dst, &inn).await {
+                            tracing::warn!(vm = %vm.spec.name, host = %dst.name, "cleaning up after the failed move: {e:#}");
+                        }
+                        Err(e.context(format!("moving to {}; it runs on {} again", dst.name, src.name)))
+                    }
                     Err(e2) => Err(e.context(format!(
                         "moving to {}; taking it back on {} failed too ({e2:#}): it is saved there, paused",
                         dst.name, src.name
@@ -1345,6 +1352,11 @@ mod tests {
             }
             Ok(())
         }
+        async fn move_done(&self, h: &Host, _: &Vm, state: &std::path::Path) -> Result<()> {
+            self.log(h, "move_done");
+            std::fs::remove_file(state)?;
+            Ok(())
+        }
     }
 
     /// Serve `fake` as box `name`'s agent; its state files under `dir`.
@@ -1415,6 +1427,8 @@ mod tests {
         let e = d.move_vm(&h1, &h3, &v, &[]).await.unwrap_err();
         assert!(format!("{e:#}").contains("runs on box1 again"), "{e:#}");
         assert_eq!(*bad.pins_in.lock().unwrap(), vec![pins]);
+        let left = crate::libvirt::move_state_path(&t3.path().join("state.json"), &v);
+        assert!(!left.exists(), "the failed box keeps no copy");
         assert_eq!(
             *src.pins_in.lock().unwrap(),
             vec![crate::fenced::Pins::new()]
