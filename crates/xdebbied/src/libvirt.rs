@@ -1447,6 +1447,26 @@ pub fn parse_domblklist(text: &str) -> Vec<(String, String)> {
         .collect()
 }
 
+/// How to unplug `dev` from a domain: (target, `virsh detach-disk` flag)
+/// each. `now` and `saved` are its disks as it runs and in its definition.
+/// A VM that was moved here runs with disks its definition does not have,
+/// and `--persistent` refuses those ("No disk found").
+fn unplug_steps(
+    now: &[(String, String)],
+    saved: &[(String, String)],
+    dev: &str,
+) -> Vec<(String, &'static str)> {
+    let on = |l: &[(String, String)]| l.iter().find(|(_, src)| src == dev).map(|(t, _)| t.clone());
+    match (on(now), on(saved)) {
+        (Some(a), Some(b)) if a == b => vec![(a, "--persistent")],
+        (a, b) => a
+            .map(|t| (t, "--live"))
+            .into_iter()
+            .chain(b.map(|t| (t, "--config")))
+            .collect(),
+    }
+}
+
 /// First `vdX` not in `used`, after the slots provisioning may use (vda root,
 /// vdb data).
 pub fn free_target(used: &[String]) -> Option<String> {
@@ -2149,9 +2169,14 @@ impl Hypervisor for Virsh {
         // The domain may have been deleted already; then there is nothing to unplug.
         let doms = self.run(&host.uri, &["list", "--all", "--name"]).await?;
         for dom in doms.lines().map(str::trim).filter(|l| !l.is_empty()) {
-            let blk = parse_domblklist(&self.run(&host.uri, &["domblklist", dom]).await?);
-            if let Some((t, _)) = blk.iter().find(|(_, src)| *src == dev) {
-                self.run(&host.uri, &["detach-disk", dom, t, "--persistent"])
+            let now = parse_domblklist(&self.run(&host.uri, &["domblklist", dom]).await?);
+            let saved = parse_domblklist(
+                &self
+                    .run(&host.uri, &["domblklist", dom, "--inactive"])
+                    .await?,
+            );
+            for (t, how) in unplug_steps(&now, &saved, &dev) {
+                self.run(&host.uri, &["detach-disk", dom, &t, how])
                     .await
                     .with_context(|| format!("unplugging {} ({t}) from {dom}", vol.id))?;
                 tracing::info!(vm = %att.vm, volume = %vol.id, target = %t, "detached volume");
@@ -2243,7 +2268,38 @@ impl Hypervisor for Virsh {
 
 #[cfg(test)]
 mod move_tests {
-    use super::{move_xml, xml_name};
+    use super::{move_xml, parse_domblklist, unplug_steps, xml_name};
+
+    /// A VM moved here: its definition has only the root disk and the seed.
+    #[test]
+    fn unplugs_a_disk_from_where_it_is() {
+        let now =
+            parse_domblklist(" vda /dev/root\n sda seed.iso\n sdb /dev/vol1\n sdc /dev/vol2\n");
+        let moved = parse_domblklist(" vda /dev/root\n sda seed.iso\n");
+        let step = |t: &str, how| vec![(t.to_string(), how)];
+        assert_eq!(
+            unplug_steps(&now, &now, "/dev/vol1"),
+            step("sdb", "--persistent")
+        );
+        assert_eq!(
+            unplug_steps(&now, &moved, "/dev/vol1"),
+            step("sdb", "--live")
+        );
+        assert_eq!(
+            unplug_steps(&moved, &now, "/dev/vol1"),
+            step("sdb", "--config")
+        );
+        assert!(unplug_steps(&moved, &moved, "/dev/vol1").is_empty());
+        // another name in the definition: each by its own
+        let other = parse_domblklist(" sdb /dev/vol2\n sdc /dev/vol1\n");
+        assert_eq!(
+            unplug_steps(&now, &other, "/dev/vol1"),
+            [
+                ("sdb".to_string(), "--live"),
+                ("sdc".to_string(), "--config")
+            ]
+        );
+    }
 
     #[test]
     fn keeps_the_name_and_repoints_the_seed_only() {
