@@ -652,7 +652,9 @@ impl Api {
     ) -> Result<(reqwest::StatusCode, Value)> {
         let mut r = self
             .c
-            .request(m, format!("{}/v1{path}", self.url.trim_end_matches('/')));
+            .request(m, format!("{}/v1{path}", self.url.trim_end_matches('/')))
+            // abe may take two minutes to make a disk
+            .timeout(std::time::Duration::from_secs(150));
         if let Some(t) = &self.token {
             r = r.bearer_auth(t);
         }

@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Creating or moving a volume carries on when the client stops waiting, and
+  `xdctl` waits long enough for a slow disk.
+- A VM move that fails no longer leaves a copy of the VM's memory on the box
+  it was moving to.
+
 ## [0.30.0] - 2026-12-03
 
 ### Added
