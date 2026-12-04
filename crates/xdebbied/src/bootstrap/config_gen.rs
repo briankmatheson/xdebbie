@@ -235,6 +235,11 @@ fn identity_block(advertise_host: &str, join: Option<&str>) -> Block {
         "xdj enrolments only",
     ));
     lines.push(example(
+        "boxes_token_file",
+        s("/etc/xdebbie/boxes-token"),
+        "boxes' enrolments only",
+    ));
+    lines.push(example(
         "schedule_token_file",
         s("/etc/xdebbie/schedule-token"),
         "POST /v1/schedule only",
@@ -885,6 +890,7 @@ const KEEP_SCALARS: &[&str] = &[
     "advertise_url",
     "settings_token_file",
     "enroll_token_file",
+    "boxes_token_file",
     "schedule_token_file",
     "volumes_token_file",
     "tls_cert",

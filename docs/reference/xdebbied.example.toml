@@ -35,6 +35,7 @@ state_file = "/var/lib/xdebbie/state.json"
 token_file = "/etc/xdebbie/token"
 # settings_token_file = "/etc/xdebbie/settings-token"  # /v1/settings only
 # enroll_token_file = "/etc/xdebbie/enroll-token"  # xdj enrolments only
+# boxes_token_file = "/etc/xdebbie/boxes-token"  # boxes' enrolments only
 # schedule_token_file = "/etc/xdebbie/schedule-token"  # POST /v1/schedule only
 # volumes_token_file = "/etc/xdebbie/volumes-token"  # /v1/volumes, GET /v1/qos
 # HTTPS: bootstrap makes this certificate from the cluster CA. Remove

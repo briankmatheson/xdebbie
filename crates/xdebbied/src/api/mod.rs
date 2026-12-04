@@ -252,6 +252,9 @@ pub enum Authn {
     /// The enroll-only token (the aviary page): list and decide xdj client
     /// enrolments, nothing else.
     Enroll,
+    /// The boxes-only token (the aviary page): list and decide the
+    /// enrolments of boxes, nothing else.
+    Boxes,
     /// The dry-run-only token (the aviary page's Add node): `POST
     /// /v1/schedule` and nothing else. It creates nothing.
     Schedule,
@@ -330,7 +333,7 @@ fn volumes_may(method: &axum::http::Method, path: &str) -> bool {
     }
 }
 
-/// What the enroll-only token opens: the list, one enrolment, approve, deny.
+/// What the enroll-only and the boxes-only token open: the list, one enrolment, approve, deny.
 fn enroll_may(method: &axum::http::Method, path: &str) -> bool {
     let p = path.trim_end_matches('/');
     match *method {
@@ -370,6 +373,7 @@ pub async fn authenticate(
         (Some(t), Some(p), _) if t.accepts(&p).await => Authn::Token,
         (Some(t), Some(p), _) if t.accepts_settings(&p) => Authn::Settings,
         (Some(t), Some(p), _) if t.accepts_enroll(&p) => Authn::Enroll,
+        (Some(t), Some(p), _) if t.accepts_boxes(&p) => Authn::Boxes,
         (Some(t), Some(p), _) if t.accepts_schedule(&p) => Authn::Schedule,
         (Some(t), Some(p), _) if t.accepts_volumes(&p) => Authn::Volumes,
         (Some(_), _, Some(id)) if id.client => Authn::Client(id),
@@ -406,6 +410,13 @@ pub async fn authenticate(
         return ApiErr(
             StatusCode::FORBIDDEN,
             "the enroll token lists and decides client enrolments only".into(),
+        )
+        .into_response();
+    }
+    if authn == Authn::Boxes && !enroll_may(req.method(), path) {
+        return ApiErr(
+            StatusCode::FORBIDDEN,
+            "the boxes token lists and decides the enrolments of boxes only".into(),
         )
         .into_response();
     }
@@ -656,7 +667,8 @@ async fn enroll_list(
     authn: Option<axum::Extension<Authn>>,
 ) -> Json<Vec<Enrollment>> {
     let all = a.enroll.list(q.all).await;
-    // the enroll-only token sees the clients' requests, not the boxes'
+    // the enroll-only token sees the clients' requests, the boxes-only
+    // token the boxes'
     Json(match only_for(&authn) {
         Some(k) => all.into_iter().filter(|e| e.kind == k).collect(),
         None => all,
@@ -716,10 +728,12 @@ async fn enroll_renew(
     Ok(Json(xdebbie_core::Renewed { cert, ca }))
 }
 
-/// The enroll-only token decides client enrolments only.
+/// The enroll-only token decides client enrolments only, the boxes-only
+/// token those of boxes.
 fn only_for(authn: &Option<axum::Extension<Authn>>) -> Option<xdebbie_core::EnrollKind> {
     match authn {
         Some(axum::Extension(Authn::Enroll)) => Some(xdebbie_core::EnrollKind::Client),
+        Some(axum::Extension(Authn::Boxes)) => Some(xdebbie_core::EnrollKind::Box),
         _ => None,
     }
 }
@@ -2447,10 +2461,14 @@ mod tests {
         let app = App {
             store: Store::open(dir.path().join("state.json")).unwrap(),
             cfg: Arc::new(toml::from_str("state_file = 'unused'").unwrap()),
-            token: Some(Arc::new(Tokens::in_memory(TokenSet {
-                current: "secret".into(),
-                previous: None,
-            }))),
+            token: Some(Arc::new(
+                Tokens::in_memory(TokenSet {
+                    current: "secret".into(),
+                    previous: None,
+                })
+                .with_enroll_token(Some("clients".into()))
+                .with_boxes_token(Some("boxes".into())),
+            )),
             mesh,
             dhcp: None,
             abe: abe::Client::new(),
@@ -2563,7 +2581,36 @@ mod tests {
             401
         );
 
-        // Operator approves by hostname with the token.
+        // The clients' token neither sees a box nor approves it, and the
+        // boxes' token opens nothing but enrolments.
+        let as_token = |m: reqwest::Method, p: String, t: &str| {
+            anon.request(m, format!("{url}/v1/{p}"))
+                .bearer_auth(t)
+                .send()
+        };
+        let (get, post) = (reqwest::Method::GET, reqwest::Method::POST);
+        let seen =
+            |r: reqwest::Response| async { r.json::<Vec<Enrollment>>().await.unwrap().len() };
+        let list = || "enroll".to_string();
+        assert_eq!(
+            seen(as_token(get.clone(), list(), "clients").await.unwrap()).await,
+            0
+        );
+        assert_eq!(
+            seen(as_token(get.clone(), list(), "boxes").await.unwrap()).await,
+            1
+        );
+        let approve = format!("enroll/{}/approve", e.id);
+        let r = as_token(post.clone(), approve.clone(), "clients")
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 404);
+        for p in ["hosts", "vms", "token", "settings", "enroll/token"] {
+            let r = as_token(get.clone(), p.into(), "boxes").await.unwrap();
+            assert_eq!(r.status(), 403, "{p}");
+        }
+
+        // An operator lists with the cluster token; the page approves.
         let pending: Vec<Enrollment> = anon
             .get(format!("{url}/v1/enroll"))
             .bearer_auth("secret")
@@ -2574,12 +2621,7 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(pending.len(), 1);
-        let r = anon
-            .post(format!("{url}/v1/enroll/joiner.test/approve"))
-            .bearer_auth("secret")
-            .send()
-            .await
-            .unwrap();
+        let r = as_token(post, approve, "boxes").await.unwrap();
         assert_eq!(r.status(), 200);
         let approved: Enrollment = anon
             .get(format!("{url}/v1/enroll/{}", e.id))

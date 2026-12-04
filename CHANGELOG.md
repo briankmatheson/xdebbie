@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `boxes_token_file`: a token that lists, approves and denies the enrolments
+  of boxes and nothing else, so the Aviary page can let a new box in.
+
 ### Fixed
 - Creating or moving a volume carries on when the client stops waiting, and
   `xdctl` waits long enough for a slow disk.
