@@ -50,6 +50,7 @@ certificate can be renewed ([Backups](../storage/backups.md)).
 | an xdj client certificate | `GET /v1/mesh`, `GET /v1/ca`, `POST /v1/enroll/renew`, and the public routes |
 | the `settings_token_file` token | `/v1/settings` only |
 | the `enroll_token_file` token | listing, reading, approving and denying enrolments only (it sees client requests only) |
+| the `boxes_token_file` token | the same for the requests of boxes only; an approved box gets the cluster token |
 | the `schedule_token_file` token | `POST /v1/schedule` only |
 | the `volumes_token_file` token | the volume API (`/v1/volumes`, `/v1/volumes/ID`, `POST /v1/volumes/ID/attach`, `/detach`, `/grow`) and `GET /v1/qos` only |
 | nothing | `GET /healthz`, `GET /v1/version`, `GET /v1/ca`, `GET /v1/cert`, `POST /v1/enroll`, `GET /v1/enroll/ID`, `GET /v1/client-config`, `GET /v1/client-config/xdj` |

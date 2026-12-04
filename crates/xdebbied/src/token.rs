@@ -57,6 +57,8 @@ pub struct Tokens {
     settings: Option<String>,
     /// `enroll_token_file`: lists and decides xdj client enrolments only.
     enroll: Option<String>,
+    /// `boxes_token_file`: lists and decides the enrolments of boxes only.
+    boxes: Option<String>,
     /// `schedule_token_file`: the placement dry run (`POST /v1/schedule`) only.
     schedule: Option<String>,
     /// `volumes_token_file`: the volume API and `GET /v1/qos` only (abe-csi).
@@ -96,6 +98,7 @@ impl Tokens {
             nodes: RwLock::new(vec![]),
             settings: None,
             enroll: None,
+            boxes: None,
             schedule: None,
             volumes: None,
         }
@@ -110,6 +113,12 @@ impl Tokens {
     /// Also accept `token` for deciding xdj client enrolments (and nothing else).
     pub fn with_enroll_token(mut self, token: Option<String>) -> Self {
         self.enroll = token.filter(|t| !t.is_empty());
+        self
+    }
+
+    /// Also accept `token` for deciding boxes' enrolments (and nothing else).
+    pub fn with_boxes_token(mut self, token: Option<String>) -> Self {
+        self.boxes = token.filter(|t| !t.is_empty());
         self
     }
 
@@ -136,6 +145,13 @@ impl Tokens {
     /// Is `presented` the dry-run-only token?
     pub fn accepts_schedule(&self, presented: &str) -> bool {
         self.schedule
+            .as_deref()
+            .is_some_and(|s| constant_time_eq(presented.as_bytes(), s.as_bytes()))
+    }
+
+    /// Is `presented` the token for deciding boxes' enrolments?
+    pub fn accepts_boxes(&self, presented: &str) -> bool {
+        self.boxes
             .as_deref()
             .is_some_and(|s| constant_time_eq(presented.as_bytes(), s.as_bytes()))
     }

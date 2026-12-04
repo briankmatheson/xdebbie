@@ -693,6 +693,7 @@ fn load_token(cfg: &config::Config) -> anyhow::Result<Option<Arc<token::Tokens>>
                 token::Tokens::load(p)?
                     .with_settings_token(read(&cfg.settings_token_file)?)
                     .with_enroll_token(read(&cfg.enroll_token_file)?)
+                    .with_boxes_token(read(&cfg.boxes_token_file)?)
                     .with_schedule_token(read(&cfg.schedule_token_file)?)
                     .with_volumes_token(read(&cfg.volumes_token_file)?),
             ))
