@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.31.0] - 2026-12-04
+
 ### Added
 - `boxes_token_file`: a token that lists, approves and denies the enrolments
   of boxes and nothing else, so the Aviary page can let a new box in.
