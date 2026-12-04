@@ -1,7 +1,7 @@
 # xdebbie
 
-**xdebbie runs VMs on a few Debian boxes as one cluster.** It places them,
-moves them, and puts them back when a box goes away. Kubernetes gets its
+**xdebbie runs VMs on a few Debian boxes as one cluster.** It places them
+and moves them between boxes. Kubernetes gets its
 machines from it through Cluster API.
 
 Install the package on the first box and you have a cluster of one. Every
