@@ -8,14 +8,16 @@
 #   capx      the Cluster API provider; the CRD check
 #   xdctl     the CLI
 #
-# They build in registry.mesh.bmath.nyc/xdebbie-builder (ci/builder.Dockerfile)
-# with CARGO_HOME and CARGO_TARGET_DIR on a per-pipeline PVC in
-# aviary-drone-builds (aviary-deploy by-hand/w10/drone-ha/build-cache.yaml),
-# so a run recompiles only what changed. Each PVC is ReadWriteOnce: two runs
-# of the same pipeline take turns.
+# They build in registry.mesh.bmath.nyc/xdebbie-builder (ci/builder.Dockerfile).
+# CARGO_HOME and CARGO_TARGET_DIR are in the build's workspace, an abe scratch
+# volume made with the build pod and deleted with it (aviary-deploy
+# by-hand/w10/drone-scratch); what was compiled before comes from the shared
+# compile cache, sccache in Garage (ci/compile-cache.sh; the Secret
+# compile-cache), so runs no longer take turns on one ReadWriteOnce disk.
+# Pull requests use their own part of the cache.
 #
 # w10's workers are small (2 vCPU / 8 GiB): two rustc jobs per build and a
-# memory limit each (2048MiB, the runner's cap; 2.5 GiB steps OOMed a 4 GiB worker
+# memory limit each (up to 3072MiB, the runner's cap; 2.5 GiB steps OOMed a 4 GiB worker
 # twice on 2026-11-18); the runner gives build pods real requests
 # (DRONE_RESOURCE_REQUEST_*), so the scheduler places them where there is
 # room instead of stacking them on one node.
@@ -25,11 +27,6 @@ name: xdebbied
 
 trigger:
   event: [push, tag, pull_request, custom]
-
-# One build at a time per pipeline: the cargo cache is a ReadWriteOnce
-# disk, and two builds on different nodes fought over it.
-concurrency:
-  limit: 1
 
 clone:
   skip_verify: true
@@ -44,13 +41,15 @@ environment:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_TERM_COLOR: never
-  CARGO_HOME: /cache/cargo
-  CARGO_TARGET_DIR: /cache/target
+  # in the workspace: the build's own abe scratch volume
+  CARGO_HOME: /drone/src/.ci/cargo
+  CARGO_TARGET_DIR: /drone/src/.ci/target
 
 volumes:
-  - name: cache
-    claim:
-      name: xdebbie-cargo-cache
+  # the shared compile cache's key (aviary-deploy by-hand/w10/drone-ha/compile-cache.sh)
+  - name: compile-cache
+    secret:
+      name: compile-cache
   - name: apt-publish
     secret:
       name: apt-publish
@@ -67,24 +66,26 @@ steps:
   - name: check
     image: registry.mesh.bmath.nyc/xdebbie-builder:2
     volumes:
-      - name: cache
-        path: /cache
+      - name: compile-cache
+        path: /secrets/compile-cache
     resources:
       limits:
-        memory: 2048MiB
+        # the runner's cap (DRONE_RESOURCE_LIMIT_MEMORY): with 3072MiB the
+        # tests compile two at a time again (2048MiB with two passed the cap:
+        # exit 137, build #204, 2026-11-30); w10's workers have 8 GiB
+        memory: 3072MiB
     commands:
+      - . ci/compile-cache.sh
       - cargo fmt --check
       - cargo clippy -p xdebbie-core -p xdebbied --all-targets -- -D warnings
-      # One rustc at a time for the tests: compiling xdebbied's lib and its
-      # test harness side by side passed the 2048MiB cap (exit 137, build
-      # #204, 2026-11-30, the #79 merge). Clippy above still runs two.
-      - cargo test -j 1 -p xdebbie-core -p xdebbied
+      - cargo test -p xdebbie-core -p xdebbied
+      - '[ -z "$RUSTC_WRAPPER" ] || "$RUSTC_WRAPPER" --show-stats || true'
 
   - name: package
     image: registry.mesh.bmath.nyc/xdebbie-builder:2
     volumes:
-      - name: cache
-        path: /cache
+      - name: compile-cache
+        path: /secrets/compile-cache
       - name: apt-publish
         path: /secrets/apt
       - name: apt-signing
@@ -96,6 +97,7 @@ steps:
       # the package carries xdctl too (target/release/xdctl): build both here,
       # or it ships whatever xdctl the shared cache last held (v0.20.0 did:
       # an xdctl from before client-config)
+      - . ci/compile-cache.sh
       - cargo build --release -p xdebbied -p xdctl
       - cargo deb -p xdebbied --no-build
       - apt-publish "$CARGO_TARGET_DIR"/debian/xdebbied_*.deb
@@ -144,11 +146,6 @@ name: capx
 trigger:
   event: [push, tag, pull_request, custom]
 
-# One build at a time per pipeline: the cargo cache is a ReadWriteOnce
-# disk, and two builds on different nodes fought over it.
-concurrency:
-  limit: 1
-
 clone:
   skip_verify: true
 
@@ -160,27 +157,31 @@ environment:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_TERM_COLOR: never
-  CARGO_HOME: /cache/cargo
-  CARGO_TARGET_DIR: /cache/target
+  # in the workspace: the build's own abe scratch volume
+  CARGO_HOME: /drone/src/.ci/cargo
+  CARGO_TARGET_DIR: /drone/src/.ci/target
 
 volumes:
-  - name: cache
-    claim:
-      name: capx-cargo-cache
+  # the shared compile cache's key (aviary-deploy by-hand/w10/drone-ha/compile-cache.sh)
+  - name: compile-cache
+    secret:
+      name: compile-cache
 
 steps:
   - name: check
     image: registry.mesh.bmath.nyc/xdebbie-builder:2
     volumes:
-      - name: cache
-        path: /cache
+      - name: compile-cache
+        path: /secrets/compile-cache
     resources:
       limits:
         memory: 2048MiB
     commands:
+      - . ci/compile-cache.sh
       - cargo clippy -p capx --all-targets -- -D warnings
       - cargo test -p capx
       - cargo run -q -p capx -- crds | diff - deploy/crds.yaml
+      - '[ -z "$RUSTC_WRAPPER" ] || "$RUSTC_WRAPPER" --show-stats || true'
 
 ---
 kind: pipeline
@@ -190,11 +191,6 @@ name: xdctl
 trigger:
   event: [push, tag, pull_request, custom]
 
-# One build at a time per pipeline: the cargo cache is a ReadWriteOnce
-# disk, and two builds on different nodes fought over it.
-concurrency:
-  limit: 1
-
 clone:
   skip_verify: true
 
@@ -206,23 +202,27 @@ environment:
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
   CARGO_TERM_COLOR: never
-  CARGO_HOME: /cache/cargo
-  CARGO_TARGET_DIR: /cache/target
+  # in the workspace: the build's own abe scratch volume
+  CARGO_HOME: /drone/src/.ci/cargo
+  CARGO_TARGET_DIR: /drone/src/.ci/target
 
 volumes:
-  - name: cache
-    claim:
-      name: xdctl-cargo-cache
+  # the shared compile cache's key (aviary-deploy by-hand/w10/drone-ha/compile-cache.sh)
+  - name: compile-cache
+    secret:
+      name: compile-cache
 
 steps:
   - name: check
     image: registry.mesh.bmath.nyc/xdebbie-builder:2
     volumes:
-      - name: cache
-        path: /cache
+      - name: compile-cache
+        path: /secrets/compile-cache
     resources:
       limits:
         memory: 2048MiB
     commands:
+      - . ci/compile-cache.sh
       - cargo clippy -p xdctl --all-targets -- -D warnings
       - cargo test -p xdctl
+      - '[ -z "$RUSTC_WRAPPER" ] || "$RUSTC_WRAPPER" --show-stats || true'
