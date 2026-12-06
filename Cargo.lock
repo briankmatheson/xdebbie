@@ -1077,6 +1077,7 @@ version = "0.26.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "927c672dc4fd1e4b7cfcb7b751fe1d5766638080b8d243b78165ef660c2061e7"
 dependencies = [
+ "bitflags",
  "data-encoding",
  "idna",
  "ipnet",
@@ -1084,7 +1085,9 @@ dependencies = [
  "once_cell",
  "rand 0.10.3",
  "ring",
+ "rustls-pki-types",
  "thiserror 2.0.21",
+ "time",
  "tinyvec",
  "tracing",
  "url",
@@ -3947,9 +3950,11 @@ name = "zoneleader"
 version = "0.32.0"
 dependencies = [
  "anyhow",
+ "base64 0.22.1",
  "hickory-proto",
  "reqwest",
  "serde",
  "serde_json",
+ "tempfile",
  "tokio",
 ]

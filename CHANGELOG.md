@@ -7,6 +7,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `zoneleader` takes DNS-01 challenges by signed update (RFC 2136, TSIG
+  HMAC-SHA256): TXT records at `_acme-challenge.NAME`, only for a NAME
+  the zone publishes. cert-manager's RFC 2136 solver works with it.
+
 ## [0.32.0] - 2026-12-06
 
 ### Added

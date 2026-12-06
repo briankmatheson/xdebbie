@@ -2,7 +2,7 @@
 //! A zone as DNS records: its SOA, its NS, then every record.
 
 use anyhow::{Context, Result, bail};
-use hickory_proto::rr::rdata::{A, NS, PTR, SOA};
+use hickory_proto::rr::rdata::{A, NS, PTR, SOA, TXT};
 use hickory_proto::rr::{Name, RData, Record};
 
 use crate::declared::Declared;
@@ -45,6 +45,7 @@ fn record(origin: &str, (owner, kind, value): &(String, &'static str, String)) -
     let data = match *kind {
         "A" => RData::A(A(value.parse().context("an A record")?)),
         "PTR" => RData::PTR(PTR(name(value)?)),
+        "TXT" => RData::TXT(TXT::try_from(value.clone()).context("a TXT record")?),
         other => bail!("no record type {other} here"),
     };
     Ok(Record::from_rdata(owner, TTL, data))

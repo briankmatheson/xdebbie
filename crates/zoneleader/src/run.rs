@@ -1,17 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-//! `zoneleader serve`: build the zones, answer for them, and build them
-//! again every few seconds, telling the secondaries what changed.
+//! `zoneleader serve`: build the zones, answer for them, take signed
+//! updates, and build them again every few seconds, telling the
+//! secondaries what changed.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, RwLock};
+use std::path::Path;
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
 use tokio::net::{TcpListener, UdpSocket};
 
 use crate::declared::Declared;
-use crate::held::Held;
-use crate::serve::{self, Leader};
+use crate::keys::Keys;
+use crate::leader::Leader;
+use crate::serve;
 use crate::source::Source;
 use crate::{notify, now, zones};
 
@@ -40,14 +43,7 @@ fn notify_targets(secondaries: &[IpAddr]) -> Result<Vec<SocketAddr>> {
 /// Builds the zones afresh; on a bad read, keeps serving the last.
 async fn rebuild(leader: &Leader, source: &Source) -> Vec<String> {
     match source.read().await {
-        Ok(s) => {
-            let built = zones::build(&leader.declared, &s);
-            leader
-                .held
-                .write()
-                .unwrap_or_else(|e| e.into_inner())
-                .update(built, now())
-        }
+        Ok(s) => leader.rebuilt(zones::build(&leader.declared, &s), now()),
         Err(e) => {
             eprintln!("reading xdebbied's answers: {e:#}; serving the zones as they were");
             Vec::new()
@@ -66,29 +62,35 @@ async fn listen(leader: &Arc<Leader>) -> Result<()> {
     Ok(())
 }
 
+/// The update keys from the folder `ZONELEADER_KEYS`; none if it is unset.
+fn keys() -> Result<Keys> {
+    let Ok(dir) = std::env::var("ZONELEADER_KEYS") else {
+        println!("no ZONELEADER_KEYS: every update is refused");
+        return Ok(Keys::default());
+    };
+    let keys = Keys::from_dir(Path::new(&dir))?;
+    println!("update keys: {}", keys.names().join(", "));
+    Ok(keys)
+}
+
 pub async fn serve(declared: Declared, source: Source) -> Result<()> {
     let secondaries: Vec<IpAddr> = env_list("ZONELEADER_SECONDARIES")?;
     let targets = notify_targets(&secondaries)?;
-    let held = RwLock::new(Held::default());
-    let leader = Arc::new(Leader {
-        declared,
-        held,
-        secondaries,
-    });
+    let leader = Arc::new(Leader::new(declared, secondaries, targets, keys()?));
     println!("zones: {}", rebuild(&leader, &source).await.join(", "));
     listen(&leader).await?;
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(EVERY) => changed(&leader, &source, &targets).await,
+            _ = tokio::time::sleep(EVERY) => changed(&leader, &source).await,
             _ = tokio::signal::ctrl_c() => return Ok(()),
         }
     }
 }
 
-async fn changed(leader: &Leader, source: &Source, targets: &[SocketAddr]) {
+async fn changed(leader: &Leader, source: &Source) {
     let changed = rebuild(leader, source).await;
     if !changed.is_empty() {
         println!("changed: {}", changed.join(", "));
-        notify::tell_all(&changed, targets).await;
+        notify::tell_all(&changed, &leader.targets).await;
     }
 }

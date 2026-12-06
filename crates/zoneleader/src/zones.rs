@@ -15,7 +15,7 @@ use crate::names::{Names, put_over};
 use crate::xdebbie::{self, Said};
 
 /// One zone: its origin and its records as (owner, type, value).
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Zone {
     pub origin: String,
     pub records: Vec<(String, &'static str, String)>,

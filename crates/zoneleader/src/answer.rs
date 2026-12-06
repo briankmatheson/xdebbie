@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! What the leader answers. Only two questions, both about a whole zone:
 //! its SOA (anyone may ask), and the zone itself (AXFR, only the known
-//! secondaries, only over TCP). Everything else is REFUSED: lookups are
-//! CoreDNS's job.
+//! secondaries, only over TCP). Every other question is REFUSED: lookups
+//! are CoreDNS's job. (Updates are leader.rs's.)
 
 use std::net::IpAddr;
 
@@ -26,7 +26,7 @@ pub struct Ask<'a> {
     pub secondaries: &'a [IpAddr],
 }
 
-fn reply(ask: &Message, code: ResponseCode) -> Message {
+pub fn reply(ask: &Message, code: ResponseCode) -> Message {
     let mut out = Message::response(ask.metadata.id, ask.metadata.op_code);
     out.metadata.response_code = code;
     out.metadata.authoritative = code == ResponseCode::NoError;
@@ -34,12 +34,9 @@ fn reply(ask: &Message, code: ResponseCode) -> Message {
     out
 }
 
-/// The answers to one request, as wire messages (a transfer may take several).
-pub fn answer(ask: &Ask, bytes: &[u8]) -> Vec<Vec<u8>> {
-    let Ok(request) = Message::from_vec(bytes) else {
-        return Vec::new();
-    };
-    let messages = respond(ask, &request);
+/// The answers to one question, as wire messages (a transfer may take several).
+pub fn answer(ask: &Ask, request: &Message) -> Vec<Vec<u8>> {
+    let messages = respond(ask, request);
     messages.iter().filter_map(|m| m.to_vec().ok()).collect()
 }
 

@@ -21,6 +21,11 @@ pub fn text(d: &Declared, zone: &Zone, serial: u32) -> String {
         format!("@\tIN NS\t{}.", d.ns),
     ];
     for (owner, kind, value) in &zone.records {
+        let value = if *kind == "TXT" {
+            format!("\"{value}\"")
+        } else {
+            value.clone()
+        };
         lines.push(format!("{owner}\tIN {kind}\t{value}"));
     }
     lines.join("\n") + "\n"

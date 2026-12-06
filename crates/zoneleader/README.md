@@ -1,7 +1,8 @@
 # zoneleader
 
 The one leader for a mesh's DNS zones. CoreDNS answers every query, as a
-`secondary` of each zone; zoneleader only decides what the zones hold.
+`secondary` of each zone; zoneleader decides what the zones hold, and takes
+signed updates for DNS-01 challenges.
 
 ## Rules
 
@@ -46,7 +47,8 @@ The source is xdebbied's `GET /v1/dns`, read with the DNS token
 trusting only the cluster CA. That route holds names and addresses only:
 never a VM's user data. A folder in the `render` layout works as a source
 too, for tests. It reads the source again every 5 seconds; if a read
-fails, it keeps serving the zones as they were. It answers two questions only:
+fails, it keeps serving the zones as they were. It answers two questions only
+(and takes updates, below):
 
 - **A zone's SOA**, over UDP or TCP, to anyone.
 - **The whole zone** (AXFR), over TCP, only to an address in
@@ -71,8 +73,54 @@ mesh.example.org lan.example.org 23.10.in-addr.arpa {
 CoreDNS checks the SOA and transfers over TCP, and accepts a NOTIFY only
 from an address in `transfer from`.
 
+## DNS-01 challenges: signed updates
+
+An ACME client proves it holds a name by putting a TXT record at
+`_acme-challenge.NAME` (RFC 8555 8.4). zoneleader takes those records by
+RFC 2136 update, over UDP or TCP, with these rules:
+
+- **Signed.** Every update is signed with TSIG (RFC 8945), HMAC-SHA256, by a
+  key in the folder `ZONELEADER_KEYS`: one file per key, named after the
+  key, holding its secret in base64, at least 32 bytes (`openssl rand
+  -base64 32`). A mounted Kubernetes Secret has this layout. Without the
+  folder, every update is refused.
+- **On time.** The signature's time must be within 300 seconds of the
+  leader's. A copy of an update already done changes nothing.
+- **Only challenges, only for published names.** The only records an update
+  may touch are TXT records at `_acme-challenge.NAME`, where NAME has an A
+  record in the same zone. A certificate is only for a name DNS publishes.
+- **All or nothing.** It may add a value (class IN), remove one (class
+  NONE) or remove every value at the name (class ANY). One change that
+  breaks a rule refuses the whole update, as does any prerequisite.
+- **Short-lived.** At most 8 values per name. A value nobody removes goes
+  after an hour. The challenges are held in memory, so a restart forgets
+  them, and the ACME client tries again.
+
+The zone changes at once: its serial moves and the secondaries get a
+NOTIFY. Each update is logged with its key and zone, never its values.
+
+The replies follow RFC 8945: an unknown key gets BADKEY, a wrong MAC BADSIG
+(both unsigned), and a time out of the window BADTIME. Every other reply is
+signed, and the client checks it.
+
+cert-manager's RFC 2136 solver works with it as it is:
+
+```yaml
+solvers:
+  - dns01:
+      rfc2136:
+        nameserver: 192.0.2.1:53
+        tsigKeyName: w10
+        tsigAlgorithm: HMACSHA256
+        tsigSecretSecretRef:
+          name: zoneleader-tsig
+          key: secret
+```
+
+Checked with cert-manager's own DNS library (miekg/dns v1.1.72, with the
+same calls as cert-manager v1.21.3's `changeRecord`) and BIND's `nsupdate`,
+through a CoreDNS 1.14.6 secondary.
+
 ## Next stages
 
-1. Accept DNS-01 challenge TXT records by RFC 2136 update, signed with TSIG,
-   only for names already in a zone.
-2. Keep the records in Postgres, so replicas share them.
+1. Keep the zones and the challenges in Postgres, so replicas share them.
