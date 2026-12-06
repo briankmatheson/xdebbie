@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.32.0] - 2026-12-06
+
 ### Added
 - `GET /v1/dns` and `dns_token_file`: the names and addresses a DNS zone
   needs (VM names and mesh addresses, box names, peer endpoints, reserved
