@@ -41,7 +41,10 @@ pub fn soa(d: &Declared, origin: &str, serial: u32) -> Result<Record> {
 
 /// One (owner, type, value) of a zone as a record.
 fn record(origin: &str, (owner, kind, value): &(String, &'static str, String)) -> Result<Record> {
-    let owner = name(&format!("{owner}.{origin}"))?;
+    let owner = match owner.as_str() {
+        "@" => name(origin)?,
+        _ => name(&format!("{owner}.{origin}"))?,
+    };
     let data = match *kind {
         "A" => RData::A(A(value.parse().context("an A record")?)),
         "PTR" => RData::PTR(PTR(name(value)?)),

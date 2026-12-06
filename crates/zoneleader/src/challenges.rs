@@ -89,6 +89,25 @@ impl Challenges {
         self.txt.retain(|_, values| !values.is_empty());
     }
 
+    /// Every challenge as (origin, owner, value, added at), for storing.
+    pub fn rows(&self) -> Vec<(String, String, String, u32)> {
+        let all = self.txt.iter().flat_map(|((origin, owner), values)| {
+            let row = |(v, at): &(String, u32)| (origin.clone(), owner.clone(), v.clone(), *at);
+            values.iter().map(row)
+        });
+        all.collect()
+    }
+
+    /// The challenges from stored rows.
+    pub fn from_rows(rows: impl Iterator<Item = (String, String, String, u32)>) -> Challenges {
+        let mut challenges = Challenges::default();
+        for (origin, owner, value, added) in rows {
+            let values = challenges.txt.entry((origin, owner)).or_default();
+            values.push((value, added));
+        }
+        challenges
+    }
+
     /// Adds the challenges to the zones they belong to.
     pub fn put_in(&self, zones: &mut [Zone]) {
         for zone in zones {

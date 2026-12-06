@@ -11,6 +11,7 @@ use hickory_proto::rr::{Record, RecordType};
 
 use crate::declared::Declared;
 use crate::held::Held;
+use crate::nets::{self, Net};
 use crate::records;
 
 /// Records per message in a zone transfer: well under 64 KiB.
@@ -23,7 +24,7 @@ pub struct Ask<'a> {
     pub from: IpAddr,
     pub tcp: bool,
     /// Who may transfer a zone.
-    pub secondaries: &'a [IpAddr],
+    pub secondaries: &'a [Net],
 }
 
 pub fn reply(ask: &Message, code: ResponseCode) -> Message {
@@ -54,7 +55,7 @@ fn respond(ask: &Ask, request: &Message) -> Vec<Message> {
             request,
             records::soa(ask.declared, &zone.origin, *serial).map(|r| vec![r]),
         ),
-        RecordType::AXFR if ask.tcp && ask.secondaries.contains(&ask.from) => {
+        RecordType::AXFR if ask.tcp && nets::allowed(ask.secondaries, ask.from) => {
             transfer(request, records::all(ask.declared, zone, *serial))
         }
         _ => vec![reply(request, ResponseCode::Refused)],

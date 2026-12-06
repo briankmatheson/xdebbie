@@ -6,33 +6,41 @@
 //! ```text
 //! zoneleader render DECLARED.json SAID_DIR OUT_DIR   write the zones as files
 //! zoneleader serve DECLARED.json SOURCE              serve them to secondaries
+//! zoneleader check ZONE                              is this replica serving it?
 //! ```
 //!
 //! SAID_DIR holds xdebbied's answers: vms.json, hosts.json, mesh.json and
 //! network.json (a missing one counts as empty). SOURCE is such a folder,
-//! or xdebbied's address (`https://BOX:23443`, see source.rs). `serve`
+//! or xdebbied's address (`https://BOX:23443`, several comma-separated;
+//! see source.rs). `serve`
 //! reads it again every 5 seconds. Its settings are in the environment:
 //!
 //! - `ZONELEADER_LISTEN`: the address to answer on (default `0.0.0.0:53`).
 //! - `ZONELEADER_SECONDARIES`: who may transfer the zones, comma-separated
-//!   addresses.
+//!   addresses or networks (`ADDR/BITS`).
 //! - `ZONELEADER_NOTIFY`: where to send NOTIFY, comma-separated `ADDR:PORT`
 //!   (default: each secondary on port 53).
 //! - `ZONELEADER_KEYS`: a folder of TSIG keys that may sign updates (see
 //!   keys.rs). Unset, every update is refused.
+//! - `PGHOST` and the other libpq variables: the Postgres the replicas
+//!   share (pg.rs). Unset, the state is in memory: one replica only.
 
 mod answer;
 mod challenges;
+mod check;
 mod declared;
 mod held;
 mod keys;
 mod leader;
 mod names;
+mod nets;
 mod notify;
+mod pg;
 mod records;
 mod run;
 mod serve;
 mod source;
+mod store;
 mod tsig;
 mod update;
 mod xdebbie;
@@ -91,8 +99,8 @@ fn render(declared: &Path, said_dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-const USAGE: &str =
-    "usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR | serve DECLARED.json SOURCE";
+const USAGE: &str = "usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR \
+    | serve DECLARED.json SOURCE | check ZONE";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -108,6 +116,7 @@ async fn main() -> Result<()> {
             )
             .await
         }
+        [cmd, zone] if cmd == "check" => check::check(zone).await,
         _ => bail!(USAGE),
     }
 }

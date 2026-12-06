@@ -11,6 +11,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - `zoneleader` takes DNS-01 challenges by signed update (RFC 2136, TSIG
   HMAC-SHA256): TXT records at `_acme-challenge.NAME`, only for a NAME
   the zone publishes. cert-manager's RFC 2136 solver works with it.
+- `zoneleader` can run as several replicas that share their serials and
+  challenges in Postgres (`PGHOST` and the other libpq variables; TLS
+  required), and can serve other zones with fixed names from the declared
+  list (`zones`). Its image is built on every release tag.
+- `zoneleader check ZONE`, for a readiness probe; `ZONELEADER_SECONDARIES`
+  takes networks (`ADDR/BITS`) as well as addresses.
 
 ## [0.32.0] - 2026-12-06
 

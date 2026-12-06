@@ -135,7 +135,8 @@ fn reverse_zone(d: &Declared, p: &Parts) -> Zone {
     }
 }
 
-/// Every zone: the mesh, the LAN (if declared), the reverse.
+/// Every zone: the mesh, the LAN (if declared), the declared zones, the
+/// reverse.
 pub fn build(d: &Declared, said: &Said) -> Vec<Zone> {
     let p = parts(d, said);
     let mut zones = vec![a_zone(&d.mesh, &mesh_names(d, &p))];
@@ -144,6 +145,20 @@ pub fn build(d: &Declared, said: &Said) -> Vec<Zone> {
         put_over(&mut names, &d.lan_hosts);
         zones.push(a_zone(lan, &names));
     }
+    for (origin, names) in &d.zones {
+        zones.push(a_zone(origin, names));
+    }
     zones.push(reverse_zone(d, &p));
     zones
+}
+
+impl Zone {
+    /// The records as text, one per line: what "the same zone" means.
+    pub fn content(&self) -> String {
+        let lines = self
+            .records
+            .iter()
+            .map(|(o, k, v)| format!("{o} {k} {v}\n"));
+        lines.collect()
+    }
 }

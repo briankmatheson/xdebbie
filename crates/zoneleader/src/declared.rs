@@ -8,7 +8,9 @@
 //!  "ns": "ns.mesh.example.org", "ns_address": "10.23.0.1",
 //!  "services": {"ca": "10.23.0.13"}, "apex": {"ca": "10.23.0.13"},
 //!  "reserved_names": {"10.23.0.9": "cluster-api"},
-//!  "lan_hosts": {"box1": "192.0.2.10"}}
+//!  "lan_hosts": {"box1": "192.0.2.10"},
+//!  "zones": {"apps.example.org": {"@": "10.23.0.240", "wiki": "10.23.0.240",
+//!                                 "ssh.git": "10.23.0.242"}}}
 //! ```
 
 use std::collections::BTreeMap;
@@ -45,6 +47,19 @@ pub struct Declared {
     /// LAN addresses the leader cannot learn from xdebbied.
     #[serde(default)]
     pub lan_hosts: Names,
+    /// Other forward zones, with fixed names: zone to (owner to address).
+    /// `@` is the zone's own name; an owner may have several labels
+    /// (`ssh.git`). They get no PTRs: their addresses are shared gateways.
+    #[serde(default)]
+    pub zones: BTreeMap<String, Names>,
+}
+
+/// An owner in a declared zone: `@`, or labels that each pass the check.
+fn check_owner(owner: &str) -> Result<(), names::BadName> {
+    if owner == "@" {
+        return Ok(());
+    }
+    owner.split('.').try_for_each(names::check)
 }
 
 impl Declared {
@@ -63,6 +78,11 @@ impl Declared {
         }
         for name in self.reserved_names.values() {
             if let Err(e) = names::check(name) {
+                bail!("the declared list: {e:?}");
+            }
+        }
+        for owner in self.zones.values().flat_map(|names| names.keys()) {
+            if let Err(e) = check_owner(owner) {
                 bail!("the declared list: {e:?}");
             }
         }
