@@ -1,0 +1,97 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+//! `zoneleader serve`: build the zones, answer for them, and build them
+//! again every few seconds, telling the secondaries what changed.
+
+use std::net::{IpAddr, SocketAddr};
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, RwLock};
+use std::time::Duration;
+
+use anyhow::{Context, Result};
+use tokio::net::{TcpListener, UdpSocket};
+
+use crate::declared::Declared;
+use crate::held::Held;
+use crate::serve::{self, Leader};
+use crate::{notify, now, said, zones};
+
+const EVERY: Duration = Duration::from_secs(5);
+
+fn env_list<T: std::str::FromStr>(key: &str) -> Result<Vec<T>> {
+    let text = std::env::var(key).unwrap_or_default();
+    let items = text.split(',').map(str::trim).filter(|s| !s.is_empty());
+    items
+        .map(|s| s.parse().ok().with_context(|| format!("{key}: {s:?}")))
+        .collect()
+}
+
+fn notify_targets(secondaries: &[IpAddr]) -> Result<Vec<SocketAddr>> {
+    let set: Vec<SocketAddr> = env_list("ZONELEADER_NOTIFY")?;
+    Ok(if set.is_empty() {
+        secondaries
+            .iter()
+            .map(|ip| SocketAddr::new(*ip, 53))
+            .collect()
+    } else {
+        set
+    })
+}
+
+/// Builds the zones from the files; on a bad read, keeps serving the last.
+fn rebuild(leader: &Leader, dir: &Path) -> Vec<String> {
+    match said(dir) {
+        Ok(s) => {
+            let built = zones::build(&leader.declared, &s);
+            leader
+                .held
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .update(built, now())
+        }
+        Err(e) => {
+            eprintln!(
+                "reading {}: {e:#}; serving the zones as they were",
+                dir.display()
+            );
+            Vec::new()
+        }
+    }
+}
+
+/// Starts answering on `ZONELEADER_LISTEN`, UDP and TCP.
+async fn listen(leader: &Arc<Leader>) -> Result<()> {
+    let listen = std::env::var("ZONELEADER_LISTEN").unwrap_or_else(|_| "0.0.0.0:53".into());
+    let udp = UdpSocket::bind(&listen).await.context("UDP")?;
+    let tcp = TcpListener::bind(&listen).await.context("TCP")?;
+    tokio::spawn(serve::udp(udp, leader.clone()));
+    tokio::spawn(serve::tcp(tcp, leader.clone()));
+    println!("answering on {listen}");
+    Ok(())
+}
+
+pub async fn serve(declared: Declared, dir: PathBuf) -> Result<()> {
+    let secondaries: Vec<IpAddr> = env_list("ZONELEADER_SECONDARIES")?;
+    let targets = notify_targets(&secondaries)?;
+    let held = RwLock::new(Held::default());
+    let leader = Arc::new(Leader {
+        declared,
+        held,
+        secondaries,
+    });
+    println!("zones: {}", rebuild(&leader, &dir).join(", "));
+    listen(&leader).await?;
+    loop {
+        tokio::select! {
+            _ = tokio::time::sleep(EVERY) => changed(&leader, &dir, &targets).await,
+            _ = tokio::signal::ctrl_c() => return Ok(()),
+        }
+    }
+}
+
+async fn changed(leader: &Leader, dir: &Path, targets: &[SocketAddr]) {
+    let changed = rebuild(leader, dir);
+    if !changed.is_empty() {
+        println!("changed: {}", changed.join(", "));
+        notify::tell_all(&changed, targets).await;
+    }
+}

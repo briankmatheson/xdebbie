@@ -6,7 +6,9 @@ use crate::names::{BadName, check};
 use crate::xdebbie::Said;
 use crate::{zonefile, zones};
 
-fn declared() -> Declared {
+mod serving;
+
+pub(super) fn declared() -> Declared {
     Declared::from_json(
         r#"{"domain": "example.org", "mesh": "mesh.example.org", "lan": "lan.example.org",
             "reverse": "23.10.in-addr.arpa", "ns": "ns.mesh.example.org", "ns_address": "10.23.0.1",
@@ -18,7 +20,7 @@ fn declared() -> Declared {
     .unwrap()
 }
 
-fn said() -> Said {
+pub(super) fn said() -> Said {
     Said {
         vms: json!([{"spec": {"name": "web-1.mesh.example.org"}, "ip": "10.23.0.50"},
                     {"spec": {"name": "db-1"}, "addresses": [{"type": "InternalIP", "address": "10.23.0.51"}]},

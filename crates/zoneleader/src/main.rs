@@ -2,18 +2,29 @@
 //! zoneleader: the one leader for a mesh's DNS zones. CoreDNS answers the
 //! queries, as a secondary of each zone; this only builds the zones.
 //!
-//! Stage 1 (this): build the zones from files and write them out, to be
-//! compared with the zones served today.
-//!
 //! ```text
-//! zoneleader render DECLARED.json SAID_DIR OUT_DIR
+//! zoneleader render DECLARED.json SAID_DIR OUT_DIR   write the zones as files
+//! zoneleader serve DECLARED.json SAID_DIR            serve them to secondaries
 //! ```
 //!
 //! SAID_DIR holds xdebbied's answers: vms.json, hosts.json, mesh.json and
-//! network.json (a missing one counts as empty).
+//! network.json (a missing one counts as empty). `serve` reads it again
+//! every 5 seconds. Its settings are in the environment:
+//!
+//! - `ZONELEADER_LISTEN`: the address to answer on (default `0.0.0.0:53`).
+//! - `ZONELEADER_SECONDARIES`: who may transfer the zones, comma-separated
+//!   addresses.
+//! - `ZONELEADER_NOTIFY`: where to send NOTIFY, comma-separated `ADDR:PORT`
+//!   (default: each secondary on port 53).
 
+mod answer;
 mod declared;
+mod held;
 mod names;
+mod notify;
+mod records;
+mod run;
+mod serve;
 mod xdebbie;
 mod zonefile;
 mod zones;
@@ -36,7 +47,7 @@ fn read_json(dir: &Path, file: &str) -> Result<Value> {
     serde_json::from_str(&text).with_context(|| path.display().to_string())
 }
 
-fn said(dir: &Path) -> Result<xdebbie::Said> {
+pub(crate) fn said(dir: &Path) -> Result<xdebbie::Said> {
     Ok(xdebbie::Said {
         vms: read_json(dir, "vms.json")?,
         hosts: read_json(dir, "hosts.json")?,
@@ -45,9 +56,22 @@ fn said(dir: &Path) -> Result<xdebbie::Said> {
     })
 }
 
+fn read_declared(path: &Path) -> Result<declared::Declared> {
+    let text = std::fs::read_to_string(path).with_context(|| path.display().to_string())?;
+    declared::Declared::from_json(&text)
+}
+
+pub(crate) fn now() -> u32 {
+    let secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs();
+    u32::try_from(secs).unwrap_or(u32::MAX)
+}
+
 fn render(declared: &Path, said_dir: &Path, out: &Path) -> Result<()> {
-    let d = declared::Declared::from_json(&std::fs::read_to_string(declared)?)?;
-    let serial = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
+    let d = read_declared(declared)?;
+    let serial = now();
     std::fs::create_dir_all(out)?;
     for zone in zones::build(&d, &said(said_dir)?) {
         let path = out.join(format!("db.{}", zone.origin));
@@ -57,12 +81,19 @@ fn render(declared: &Path, said_dir: &Path, out: &Path) -> Result<()> {
     Ok(())
 }
 
-fn main() -> Result<()> {
+const USAGE: &str =
+    "usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR | serve DECLARED.json SAID_DIR";
+
+#[tokio::main]
+async fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match args.as_slice() {
         [cmd, declared, said_dir, out] if cmd == "render" => {
             render(declared.as_ref(), said_dir.as_ref(), out.as_ref())
         }
-        _ => bail!("usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR"),
+        [cmd, declared, said_dir] if cmd == "serve" => {
+            run::serve(read_declared(declared.as_ref())?, said_dir.into()).await
+        }
+        _ => bail!(USAGE),
     }
 }
