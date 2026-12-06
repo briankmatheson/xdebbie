@@ -3948,6 +3948,7 @@ version = "0.31.0"
 dependencies = [
  "anyhow",
  "hickory-proto",
+ "reqwest",
  "serde",
  "serde_json",
  "tokio",

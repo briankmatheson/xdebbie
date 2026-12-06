@@ -169,6 +169,7 @@ Host body:
 | Method | Path | Notes |
 |---|---|---|
 | GET | `/v1/vms` | All VMs. `?selector=KEY=VALUE,KEY2=VALUE2` filters by labels |
+| GET | `/v1/dns` | Names and addresses for a DNS zone: `{vms, hosts, mesh, network}` in the shapes of `/v1/vms`, `/v1/hosts`, `/v1/mesh` and `/v1/network`, cut down to VM names and mesh addresses, box names and URIs, peers' `box` and `endpoint`, and `reserved`. The `dns_token_file` token opens this route only |
 | PUT | `/v1/vms/{uuid}` | Idempotent create. 201 new, 200 same spec, 409 different spec or duplicate name |
 | GET | `/v1/vms/{uuid}` | |
 | DELETE | `/v1/vms/{uuid}` | 202; poll GET until 404. A VM labelled `xdebbie.io/protected=true` is refused unless `?force=true` |

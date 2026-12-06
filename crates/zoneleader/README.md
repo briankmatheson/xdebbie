@@ -36,10 +36,17 @@ zoneleader render DECLARED.json SAID_DIR OUT_DIR
 
 ```bash
 ZONELEADER_LISTEN=0.0.0.0:53 ZONELEADER_SECONDARIES=192.0.2.53 \
-  zoneleader serve DECLARED.json SAID_DIR
+ZONELEADER_XDEBBIE_TOKEN_FILE=/run/secrets/dns-token \
+ZONELEADER_XDEBBIE_CA=/run/secrets/cluster-ca.pem \
+  zoneleader serve DECLARED.json https://BOX:23443
 ```
 
-It reads `SAID_DIR` again every 5 seconds. It answers two questions only:
+The source is xdebbied's `GET /v1/dns`, read with the DNS token
+(`dns_token_file` in `xdebbied.toml`; see docs/compute/security.md) and
+trusting only the cluster CA. That route holds names and addresses only:
+never a VM's user data. A folder in the `render` layout works as a source
+too, for tests. It reads the source again every 5 seconds; if a read
+fails, it keeps serving the zones as they were. It answers two questions only:
 
 - **A zone's SOA**, over UDP or TCP, to anyone.
 - **The whole zone** (AXFR), over TCP, only to an address in
@@ -66,8 +73,6 @@ from an address in `transfer from`.
 
 ## Next stages
 
-1. Read xdebbied's API directly, with a token that opens only the routes it
-   needs.
-2. Accept DNS-01 challenge TXT records by RFC 2136 update, signed with TSIG,
+1. Accept DNS-01 challenge TXT records by RFC 2136 update, signed with TSIG,
    only for names already in a zone.
-3. Keep the records in Postgres, so replicas share them.
+2. Keep the records in Postgres, so replicas share them.

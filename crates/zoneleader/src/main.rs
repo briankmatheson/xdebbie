@@ -4,12 +4,13 @@
 //!
 //! ```text
 //! zoneleader render DECLARED.json SAID_DIR OUT_DIR   write the zones as files
-//! zoneleader serve DECLARED.json SAID_DIR            serve them to secondaries
+//! zoneleader serve DECLARED.json SOURCE              serve them to secondaries
 //! ```
 //!
 //! SAID_DIR holds xdebbied's answers: vms.json, hosts.json, mesh.json and
-//! network.json (a missing one counts as empty). `serve` reads it again
-//! every 5 seconds. Its settings are in the environment:
+//! network.json (a missing one counts as empty). SOURCE is such a folder,
+//! or xdebbied's address (`https://BOX:23443`, see source.rs). `serve`
+//! reads it again every 5 seconds. Its settings are in the environment:
 //!
 //! - `ZONELEADER_LISTEN`: the address to answer on (default `0.0.0.0:53`).
 //! - `ZONELEADER_SECONDARIES`: who may transfer the zones, comma-separated
@@ -25,6 +26,7 @@ mod notify;
 mod records;
 mod run;
 mod serve;
+mod source;
 mod xdebbie;
 mod zonefile;
 mod zones;
@@ -82,7 +84,7 @@ fn render(declared: &Path, said_dir: &Path, out: &Path) -> Result<()> {
 }
 
 const USAGE: &str =
-    "usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR | serve DECLARED.json SAID_DIR";
+    "usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR | serve DECLARED.json SOURCE";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -92,7 +94,11 @@ async fn main() -> Result<()> {
             render(declared.as_ref(), said_dir.as_ref(), out.as_ref())
         }
         [cmd, declared, said_dir] if cmd == "serve" => {
-            run::serve(read_declared(declared.as_ref())?, said_dir.into()).await
+            run::serve(
+                read_declared(declared.as_ref())?,
+                source::Source::from_arg(said_dir)?,
+            )
+            .await
         }
         _ => bail!(USAGE),
     }

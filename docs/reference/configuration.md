@@ -58,6 +58,7 @@ Rules that apply to the whole file:
 | `boxes_token_file` | path | unset | commented-out example | A token that lists, approves and denies the enrolments of **boxes** and nothing else. Keep it safe: an approved box gets the cluster token. |
 | `schedule_token_file` | path | unset | commented-out example | A token that opens the placement dry run, `POST /v1/schedule`, and nothing else. |
 | `volumes_token_file` | path | unset | commented-out example | A token that opens the volume API (`/v1/volumes...`) and `GET /v1/qos` and nothing else: what a CSI driver such as abe-csi needs ([Security](../compute/security.md#a-volumes-token-for-a-csi-driver)). |
+| `dns_token_file` | path | unset | commented-out example | A token that opens `GET /v1/dns` and nothing else: names and addresses for a DNS zone leader, without VMs' user data or keys ([Security](../compute/security.md#a-dns-token-for-a-zone-leader)). |
 | `tls_cert` | path | unset | `/etc/xdebbie/api-cert.pem` | PEM certificate chain. With `tls_key`, the API serves HTTPS. Without both, plain HTTP. |
 | `tls_key` | path | unset | `/etc/xdebbie/api-key.pem` | PEM private key for `tls_cert`. |
 | `ca_file` | path | `/etc/xdebbie/api-ca.pem` | commented out | The cluster CA. Trusted when this box calls another one, and exported as `XDEBBIE_CA`. |
