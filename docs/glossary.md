@@ -396,4 +396,5 @@ conditions, and the agent operations.
 ## Z
 
 - **zoneleader**: the one leader for the mesh's DNS zones; CoreDNS
-  secondaries answer the queries. Its README is in `crates/zoneleader`.
+  secondaries answer the queries. It also takes signed updates for DNS-01
+  challenges. Its README is in `crates/zoneleader`.

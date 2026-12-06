@@ -7,6 +7,7 @@ use crate::xdebbie::Said;
 use crate::{zonefile, zones};
 
 mod serving;
+mod updates;
 
 pub(super) fn declared() -> Declared {
     Declared::from_json(

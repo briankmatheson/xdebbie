@@ -34,7 +34,7 @@ fn asked(from: &str, tcp: bool, request: &[u8]) -> Vec<Message> {
         tcp,
         secondaries: &secondaries,
     };
-    answer(&a, request)
+    answer(&a, &Message::from_vec(request).unwrap())
         .iter()
         .map(|b| Message::from_vec(b).unwrap())
         .collect()

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //! zoneleader: the one leader for a mesh's DNS zones. CoreDNS answers the
-//! queries, as a secondary of each zone; this only builds the zones.
+//! queries, as a secondary of each zone; this builds the zones, and takes
+//! signed updates for DNS-01 challenges (update.rs).
 //!
 //! ```text
 //! zoneleader render DECLARED.json SAID_DIR OUT_DIR   write the zones as files
@@ -17,16 +18,23 @@
 //!   addresses.
 //! - `ZONELEADER_NOTIFY`: where to send NOTIFY, comma-separated `ADDR:PORT`
 //!   (default: each secondary on port 53).
+//! - `ZONELEADER_KEYS`: a folder of TSIG keys that may sign updates (see
+//!   keys.rs). Unset, every update is refused.
 
 mod answer;
+mod challenges;
 mod declared;
 mod held;
+mod keys;
+mod leader;
 mod names;
 mod notify;
 mod records;
 mod run;
 mod serve;
 mod source;
+mod tsig;
+mod update;
 mod xdebbie;
 mod zonefile;
 mod zones;
