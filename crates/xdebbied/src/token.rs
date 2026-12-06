@@ -63,6 +63,8 @@ pub struct Tokens {
     schedule: Option<String>,
     /// `volumes_token_file`: the volume API and `GET /v1/qos` only (abe-csi).
     volumes: Option<String>,
+    /// `dns_token_file`: `GET /v1/dns` only (a zone leader).
+    dns: Option<String>,
 }
 
 impl Tokens {
@@ -101,6 +103,7 @@ impl Tokens {
             boxes: None,
             schedule: None,
             volumes: None,
+            dns: None,
         }
     }
 
@@ -133,6 +136,19 @@ impl Tokens {
     pub fn with_volumes_token(mut self, token: Option<String>) -> Self {
         self.volumes = token.filter(|t| !t.is_empty());
         self
+    }
+
+    /// Also accept `token` for `GET /v1/dns` (and nothing else).
+    pub fn with_dns_token(mut self, token: Option<String>) -> Self {
+        self.dns = token.filter(|t| !t.is_empty());
+        self
+    }
+
+    /// Is `presented` the DNS-only token?
+    pub fn accepts_dns(&self, presented: &str) -> bool {
+        self.dns
+            .as_deref()
+            .is_some_and(|s| constant_time_eq(presented.as_bytes(), s.as_bytes()))
     }
 
     /// Is `presented` the volumes-only token?

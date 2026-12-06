@@ -50,6 +50,10 @@ pub struct Config {
     /// tokens or settings.
     #[serde(default)]
     pub volumes_token_file: Option<PathBuf>,
+    /// A token that opens `GET /v1/dns` and nothing else: names and
+    /// addresses for a DNS zone leader, without VMs' user data or keys.
+    #[serde(default)]
+    pub dns_token_file: Option<PathBuf>,
     /// PEM certificate chain and key. Both set = HTTPS; neither = plain HTTP.
     #[serde(default)]
     pub tls_cert: Option<PathBuf>,

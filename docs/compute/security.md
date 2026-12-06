@@ -53,6 +53,7 @@ certificate can be renewed ([Backups](../storage/backups.md)).
 | the `boxes_token_file` token | the same for the requests of boxes only; an approved box gets the cluster token |
 | the `schedule_token_file` token | `POST /v1/schedule` only |
 | the `volumes_token_file` token | the volume API (`/v1/volumes`, `/v1/volumes/ID`, `POST /v1/volumes/ID/attach`, `/detach`, `/grow`) and `GET /v1/qos` only |
+| the `dns_token_file` token | `GET /v1/dns` only |
 | nothing | `GET /healthz`, `GET /v1/version`, `GET /v1/ca`, `GET /v1/cert`, `POST /v1/enroll`, `GET /v1/enroll/ID`, `GET /v1/client-config`, `GET /v1/client-config/xdj` |
 
 A narrow token used anywhere else gets 403; no credential gets 401.
@@ -84,6 +85,24 @@ box, restart, and update the driver's Secret.
 The token is 32 random bytes, shared by every box, so treat every box as
 holding it. `xdctl --insecure` (or `XDEBBIE_INSECURE=1`) skips certificate
 checks, for a lab.
+
+### A DNS token for a zone leader
+
+A DNS zone leader (`crates/zoneleader`) needs the names and addresses of
+boxes and VMs, the mesh peers' endpoints, and the reserved addresses. It
+reads them all at `GET /v1/dns`, which leaves out everything else: no VM
+user data (which can hold join tokens), no keys, no capacity. Give it the
+DNS token, which opens that route and nothing else. A leaked copy shows
+the mesh's names and addresses and nothing more.
+
+Make it the same way as the volumes token, in `/etc/xdebbie/dns-token` on
+every box, and set `dns_token_file = "/etc/xdebbie/dns-token"` in
+`xdebbied.toml`:
+
+```sh
+sudo sh -c 'umask 077; openssl rand -hex 32 > /etc/xdebbie/dns-token'
+# copy that file to /etc/xdebbie/dns-token on every other box, root:root 0400
+```
 
 ## Secrets on disk
 

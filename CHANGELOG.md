@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `GET /v1/dns` and `dns_token_file`: the names and addresses a DNS zone
+  needs (VM names and mesh addresses, box names, peer endpoints, reserved
+  addresses) and nothing else, behind a token that opens only that route.
+- `zoneleader`: a new crate, the one leader for the mesh's DNS zones. It
+  builds the mesh, LAN and reverse zones from `GET /v1/dns` and a declared
+  list, never with wildcards, and serves them to CoreDNS secondaries by
+  zone transfer, with NOTIFY when they change.
+
 ## [0.31.0] - 2026-12-04
 
 ### Added

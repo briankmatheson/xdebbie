@@ -45,6 +45,7 @@ use crate::{
     token::Tokens,
 };
 
+mod dns;
 pub mod mesh;
 
 /// Set on requests a follower forwards; a second hop means leadership moved
@@ -171,6 +172,7 @@ pub fn router(app: App) -> Router {
         .route("/failure-domains", get(failure_domains))
         .route("/schedule", post(dry_run))
         .route("/vms", get(list_vms))
+        .route("/dns", get(dns::names))
         .route("/vms/{id}", get(get_vm).put(put_vm).delete(delete_vm))
         .route("/vms/{id}/start", post(start))
         .route("/vms/{id}/stop", post(stop))
@@ -261,6 +263,8 @@ pub enum Authn {
     /// The volumes-only token (a CSI driver such as abe-csi): the volume
     /// API and `GET /v1/qos`, see [`volumes_may`].
     Volumes,
+    /// The DNS-only token (a zone leader): `GET /v1/dns` and nothing else.
+    Dns,
     /// An xdj client's certificate: [`client_may`] routes only.
     Client(crate::tls::PeerIdentity),
     /// Only allowed on the public enrolment routes.
@@ -376,6 +380,7 @@ pub async fn authenticate(
         (Some(t), Some(p), _) if t.accepts_boxes(&p) => Authn::Boxes,
         (Some(t), Some(p), _) if t.accepts_schedule(&p) => Authn::Schedule,
         (Some(t), Some(p), _) if t.accepts_volumes(&p) => Authn::Volumes,
+        (Some(t), Some(p), _) if t.accepts_dns(&p) => Authn::Dns,
         (Some(_), _, Some(id)) if id.client => Authn::Client(id),
         (Some(_), _, Some(id)) => Authn::Cert(id),
         _ => Authn::Anonymous,
@@ -403,6 +408,15 @@ pub async fn authenticate(
         return ApiErr(
             StatusCode::FORBIDDEN,
             "the volumes token opens /v1/volumes and GET /v1/qos only".into(),
+        )
+        .into_response();
+    }
+    if authn == Authn::Dns
+        && !(req.method() == axum::http::Method::GET && path.trim_end_matches('/') == "/dns")
+    {
+        return ApiErr(
+            StatusCode::FORBIDDEN,
+            "the dns token opens GET /v1/dns only".into(),
         )
         .into_response();
     }
@@ -2265,6 +2279,71 @@ mod tests {
         ] {
             assert!(!volumes_may(&m, p), "{m} {p} should be closed");
         }
+    }
+
+    /// A standalone box whose DNS token is `names`: its folder (keep it
+    /// for the test's length) and its address.
+    async fn dns_box() -> (tempfile::TempDir, String) {
+        let dir = tempfile::tempdir().unwrap();
+        let tokens = Tokens::in_memory(TokenSet {
+            current: "secret".into(),
+            previous: None,
+        })
+        .with_dns_token(Some("names".into()));
+        let store = Store::open(dir.path().join("s.json")).unwrap();
+        let leadership = Leadership::standalone("box", "http://box:23443");
+        let url = spawn_with(leadership, store, Arc::new(tokens)).await;
+        (dir, url)
+    }
+
+    #[tokio::test]
+    async fn dns_token_opens_get_dns() {
+        let (_dir, url) = dns_box().await;
+        let c = reqwest::Client::new();
+        let r = c
+            .get(format!("{url}/v1/dns"))
+            .bearer_auth("names")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200);
+        let body: serde_json::Value = r.json().await.unwrap();
+        for key in ["vms", "hosts", "mesh", "network"] {
+            assert!(body.get(key).is_some(), "{key}");
+        }
+        let r = c
+            .get(format!("{url}/v1/dns"))
+            .bearer_auth("secret")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), 200, "the cluster token opens it too");
+    }
+
+    #[tokio::test]
+    async fn dns_token_opens_nothing_else() {
+        let (_dir, url) = dns_box().await;
+        let c = reqwest::Client::new();
+        let get = |p: &str| c.get(format!("{url}{p}")).bearer_auth("names").send();
+        for p in [
+            "/v1/vms",
+            "/v1/hosts",
+            "/v1/mesh",
+            "/v1/network",
+            "/v1/settings",
+            "/v1/token",
+        ] {
+            let r = get(p).await.unwrap();
+            assert_eq!(r.status(), 403, "{p}");
+            assert!(r.text().await.unwrap().contains("dns token"), "{p}");
+        }
+        let post = c
+            .post(format!("{url}/v1/dns"))
+            .bearer_auth("names")
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(post.status(), 403);
     }
 
     #[tokio::test]

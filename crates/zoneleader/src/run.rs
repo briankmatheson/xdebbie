@@ -3,7 +3,6 @@
 //! again every few seconds, telling the secondaries what changed.
 
 use std::net::{IpAddr, SocketAddr};
-use std::path::{Path, PathBuf};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
@@ -13,7 +12,8 @@ use tokio::net::{TcpListener, UdpSocket};
 use crate::declared::Declared;
 use crate::held::Held;
 use crate::serve::{self, Leader};
-use crate::{notify, now, said, zones};
+use crate::source::Source;
+use crate::{notify, now, zones};
 
 const EVERY: Duration = Duration::from_secs(5);
 
@@ -37,9 +37,9 @@ fn notify_targets(secondaries: &[IpAddr]) -> Result<Vec<SocketAddr>> {
     })
 }
 
-/// Builds the zones from the files; on a bad read, keeps serving the last.
-fn rebuild(leader: &Leader, dir: &Path) -> Vec<String> {
-    match said(dir) {
+/// Builds the zones afresh; on a bad read, keeps serving the last.
+async fn rebuild(leader: &Leader, source: &Source) -> Vec<String> {
+    match source.read().await {
         Ok(s) => {
             let built = zones::build(&leader.declared, &s);
             leader
@@ -49,10 +49,7 @@ fn rebuild(leader: &Leader, dir: &Path) -> Vec<String> {
                 .update(built, now())
         }
         Err(e) => {
-            eprintln!(
-                "reading {}: {e:#}; serving the zones as they were",
-                dir.display()
-            );
+            eprintln!("reading xdebbied's answers: {e:#}; serving the zones as they were");
             Vec::new()
         }
     }
@@ -69,7 +66,7 @@ async fn listen(leader: &Arc<Leader>) -> Result<()> {
     Ok(())
 }
 
-pub async fn serve(declared: Declared, dir: PathBuf) -> Result<()> {
+pub async fn serve(declared: Declared, source: Source) -> Result<()> {
     let secondaries: Vec<IpAddr> = env_list("ZONELEADER_SECONDARIES")?;
     let targets = notify_targets(&secondaries)?;
     let held = RwLock::new(Held::default());
@@ -78,18 +75,18 @@ pub async fn serve(declared: Declared, dir: PathBuf) -> Result<()> {
         held,
         secondaries,
     });
-    println!("zones: {}", rebuild(&leader, &dir).join(", "));
+    println!("zones: {}", rebuild(&leader, &source).await.join(", "));
     listen(&leader).await?;
     loop {
         tokio::select! {
-            _ = tokio::time::sleep(EVERY) => changed(&leader, &dir, &targets).await,
+            _ = tokio::time::sleep(EVERY) => changed(&leader, &source, &targets).await,
             _ = tokio::signal::ctrl_c() => return Ok(()),
         }
     }
 }
 
-async fn changed(leader: &Leader, dir: &Path, targets: &[SocketAddr]) {
-    let changed = rebuild(leader, dir);
+async fn changed(leader: &Leader, source: &Source, targets: &[SocketAddr]) {
+    let changed = rebuild(leader, source).await;
     if !changed.is_empty() {
         println!("changed: {}", changed.join(", "));
         notify::tell_all(&changed, targets).await;
