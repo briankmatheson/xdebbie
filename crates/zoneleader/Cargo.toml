@@ -1,0 +1,13 @@
+[package]
+name = "zoneleader"
+description = "The one leader for a mesh's DNS zones; CoreDNS secondaries answer the queries"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[dependencies]
+anyhow = "1.0.104"
+serde = { version = "1.0.229", features = ["derive"] }
+serde_json = "1.0.154"

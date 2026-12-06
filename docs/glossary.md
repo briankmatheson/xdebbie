@@ -392,3 +392,8 @@ conditions, and the agent operations.
 - **xdebbied**: the daemon on every box. [xdebbied](reference/xdebbied.md)
 - **xdj**: the client that puts a laptop on the mesh.
   [A laptop on the mesh](getting-started/laptop.md)
+
+## Z
+
+- **zoneleader**: the one leader for the mesh's DNS zones; CoreDNS
+  secondaries answer the queries. Its README is in `crates/zoneleader`.
