@@ -10,7 +10,7 @@ pub const TIMERS: &str = "3600 900 1209600 60";
 /// Every record's TTL.
 pub const TTL: u32 = 60;
 
-pub fn text(d: &Declared, zone: &Zone, serial: u64) -> String {
+pub fn text(d: &Declared, zone: &Zone, serial: u32) -> String {
     let mut lines = vec![
         format!("$ORIGIN {}.", zone.origin),
         format!("$TTL {TTL}"),
