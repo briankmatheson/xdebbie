@@ -18,8 +18,8 @@ use crate::{notify, now};
 const IDLE: Duration = Duration::from_secs(10);
 
 /// Handles one request; tells the secondaries if an update changed a zone.
-fn handle(leader: &Arc<Leader>, peer: SocketAddr, tcp: bool, bytes: &[u8]) -> Vec<Vec<u8>> {
-    let Handled { replies, changed } = leader.handle(peer.ip(), tcp, bytes, now());
+async fn handle(leader: &Arc<Leader>, peer: SocketAddr, tcp: bool, bytes: &[u8]) -> Vec<Vec<u8>> {
+    let Handled { replies, changed } = leader.handle(peer.ip(), tcp, bytes, now()).await;
     if !changed.is_empty() {
         let leader = leader.clone();
         tokio::spawn(async move { notify::tell_all(&changed, &leader.targets).await });
@@ -33,7 +33,7 @@ pub async fn udp(socket: UdpSocket, leader: Arc<Leader>) {
         let Ok((n, peer)) = socket.recv_from(&mut buf).await else {
             continue;
         };
-        for out in handle(&leader, peer, false, &buf[..n]) {
+        for out in handle(&leader, peer, false, &buf[..n]).await {
             let _ = socket.send_to(&out, peer).await;
         }
     }
@@ -55,7 +55,7 @@ async fn conversation(mut stream: TcpStream, peer: SocketAddr, leader: Arc<Leade
         if stream.read_exact(&mut bytes).await.is_err() {
             return;
         }
-        for out in handle(&leader, peer, true, &bytes) {
+        for out in handle(&leader, peer, true, &bytes).await {
             let Ok(len) = u16::try_from(out.len()) else {
                 return;
             };

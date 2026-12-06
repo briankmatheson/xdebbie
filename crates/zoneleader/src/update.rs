@@ -17,6 +17,8 @@ use crate::zones::Zone;
 
 /// The label a DNS-01 challenge sits under (RFC 8555 8.4).
 const LABEL: &str = "_acme-challenge.";
+/// The challenge's owner for the zone's own name (`@`).
+const APEX_CHALLENGE: &str = "_acme-challenge";
 /// The longest TXT string (RFC 1035 3.3).
 const LONGEST: usize = 255;
 
@@ -65,7 +67,10 @@ fn change(zone: &Zone, record: &Record) -> Result<Change, ResponseCode> {
 /// published NAME of this zone.
 fn challenge_owner(zone: &Zone, record: &Record) -> Result<String, ResponseCode> {
     let owner = owner_in(zone, record).ok_or(ResponseCode::NotZone)?;
-    let challenged = owner.strip_prefix(LABEL).ok_or(ResponseCode::Refused)?;
+    let challenged = match owner.as_str() {
+        APEX_CHALLENGE => "@",
+        _ => owner.strip_prefix(LABEL).ok_or(ResponseCode::Refused)?,
+    };
     if record.record_type() != RecordType::TXT || !published(zone, challenged) {
         return Err(ResponseCode::Refused);
     }

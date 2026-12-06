@@ -7,6 +7,8 @@
 #             .deb, published to https://apt.xdebbie.org (ci/apt-publish)
 #   capx      the Cluster API provider; the CRD check
 #   xdctl     the CLI
+#   zoneleader  the zone leader; on tags its image,
+#             registry.mesh.bmath.nyc/zoneleader:X.Y.Z (ci/zoneleader.Dockerfile)
 #
 # They build in registry.mesh.bmath.nyc/xdebbie-builder (ci/builder.Dockerfile).
 # CARGO_HOME and CARGO_TARGET_DIR are in the build's workspace, an abe scratch
@@ -226,3 +228,69 @@ steps:
       - cargo clippy -p xdctl --all-targets -- -D warnings
       - cargo test -p xdctl
       - '[ -z "$RUSTC_WRAPPER" ] || "$RUSTC_WRAPPER" --show-stats || true'
+
+---
+kind: pipeline
+type: kubernetes
+name: zoneleader
+
+trigger:
+  event: [push, tag, pull_request, custom]
+
+clone:
+  skip_verify: true
+
+environment:
+  CARGO_BUILD_JOBS: "2"
+  CARGO_INCREMENTAL: "0"
+  CARGO_PROFILE_DEV_DEBUG: "0"
+  CARGO_PROFILE_TEST_DEBUG: "0"
+  CARGO_TERM_COLOR: never
+  # in the workspace: the build's own abe scratch volume
+  CARGO_HOME: /drone/src/.ci/cargo
+  CARGO_TARGET_DIR: /drone/src/.ci/target
+
+volumes:
+  # the shared compile cache's key (aviary-deploy by-hand/w10/drone-ha/compile-cache.sh)
+  - name: compile-cache
+    secret:
+      name: compile-cache
+
+steps:
+  - name: check
+    image: registry.mesh.bmath.nyc/xdebbie-builder:2
+    volumes:
+      - name: compile-cache
+        path: /secrets/compile-cache
+    resources:
+      limits:
+        memory: 2048MiB
+    commands:
+      - . ci/compile-cache.sh
+      - cargo clippy -p zoneleader --all-targets -- -D warnings
+      - cargo test -p zoneleader
+      - '[ -z "$RUSTC_WRAPPER" ] || "$RUSTC_WRAPPER" --show-stats || true'
+
+  # A release tag (vX.Y.Z) also makes the image, tagged X.Y.Z and the commit.
+  - name: image
+    image: harness/kaniko
+    when:
+      event: [tag]
+      ref: [refs/tags/v*]
+    settings:
+      registry: registry.mesh.bmath.nyc
+      repo: registry.mesh.bmath.nyc/zoneleader
+      dockerfile: ci/zoneleader.Dockerfile
+      context: .
+      tags:
+        - "${DRONE_TAG##v}"
+        - "${DRONE_COMMIT_SHA:0:8}"
+      build_args:
+        - CARGO_BUILD_JOBS=2
+      username: mesh
+      password:
+        from_secret: mesh_registry_password
+      skip_tls_verify: true
+    resources:
+      limits:
+        memory: 2048MiB

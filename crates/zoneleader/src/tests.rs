@@ -135,3 +135,21 @@ fn zone_text_has_the_old_layout() {
     );
     assert_eq!(zonefile::without_soa(&text).len(), 4);
 }
+
+#[test]
+fn a_declared_zone_has_its_names_and_no_wildcard() {
+    let mut d = declared();
+    let gateway = "10.23.0.240".parse().unwrap();
+    let names = [("@".to_string(), gateway), ("ssh.git".to_string(), gateway)];
+    d.zones.insert("apps.example.org".into(), names.into());
+    let all = zones::build(&d, &said());
+    assert_eq!(all[2].origin, "apps.example.org");
+    assert_eq!(
+        records(&all[2]),
+        ["@ A 10.23.0.240", "ssh.git A 10.23.0.240"]
+    );
+    assert_eq!(all[3].origin, "23.10.in-addr.arpa");
+    let wild = r#"{"domain": "d", "mesh": "m", "reverse": "r", "ns": "n", "ns_address": "10.0.0.1",
+                   "zones": {"apps.d": {"*.x": "10.0.0.2"}}}"#;
+    assert!(Declared::from_json(wild).is_err());
+}

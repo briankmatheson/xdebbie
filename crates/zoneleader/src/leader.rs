@@ -3,37 +3,35 @@
 //! (answer.rs) or a signed update (update.rs, tsig.rs).
 //!
 //! The zones served are the last build from xdebbied and the declared list,
-//! plus the challenges. Locks are always taken in that order: built,
-//! challenges, held.
+//! plus the challenges; their serials come from the store (store.rs), which
+//! replicas share.
 
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Mutex, MutexGuard, RwLock};
+use std::sync::{Mutex, RwLock};
 
+use anyhow::Result;
 use hickory_proto::op::{Message, OpCode, ResponseCode};
 
 use crate::answer::{Ask, answer, reply};
-use crate::challenges::Challenges;
 use crate::declared::Declared;
 use crate::held::Held;
 use crate::keys::Keys;
-use crate::tsig::{self, Seen, Signed};
+use crate::nets::Net;
+use crate::store::Store;
+use crate::tsig::{self, Signed};
 use crate::update;
 use crate::zones::Zone;
 
 pub struct Leader {
     pub declared: Declared,
-    pub secondaries: Vec<IpAddr>,
+    /// Who may transfer a zone.
+    pub secondaries: Vec<Net>,
     /// Where NOTIFY goes when a zone changes.
     pub targets: Vec<SocketAddr>,
     pub keys: Keys,
+    pub store: Store,
     pub built: Mutex<Vec<Zone>>,
-    pub challenges: Mutex<Challenges>,
     pub held: RwLock<Held>,
-    pub seen: Mutex<Seen>,
-}
-
-fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
-    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 /// What one request gets: the reply messages, and the zones it changed.
@@ -46,45 +44,58 @@ pub struct Handled {
 impl Leader {
     pub fn new(
         declared: Declared,
-        secondaries: Vec<IpAddr>,
+        secondaries: Vec<Net>,
         targets: Vec<SocketAddr>,
         keys: Keys,
+        store: Store,
     ) -> Leader {
         Leader {
             declared,
             secondaries,
             targets,
             keys,
+            store,
             built: Mutex::default(),
-            challenges: Mutex::default(),
             held: RwLock::default(),
-            seen: Mutex::default(),
         }
     }
 
-    /// Serves a fresh build; returns the zones that changed.
-    pub fn rebuilt(&self, zones: Vec<Zone>, now: u32) -> Vec<String> {
-        *lock(&self.built) = zones;
-        self.refresh(now)
+    /// Serves a fresh build; returns the zones whose serial moved.
+    pub async fn rebuilt(&self, zones: Vec<Zone>, now: u32) -> Result<Vec<String>> {
+        *self.built.lock().unwrap_or_else(|e| e.into_inner()) = zones;
+        self.refresh(now).await
     }
 
     /// Puts the last build and the challenges together and serves them.
-    fn refresh(&self, now: u32) -> Vec<String> {
-        let mut zones = lock(&self.built).clone();
-        let mut challenges = lock(&self.challenges);
-        challenges.expire(now);
-        challenges.put_in(&mut zones);
-        let mut held = self.held.write().unwrap_or_else(|e| e.into_inner());
-        held.update(zones, now)
+    async fn refresh(&self, now: u32) -> Result<Vec<String>> {
+        let mut zones = self.built.lock().unwrap_or_else(|e| e.into_inner()).clone();
+        self.store.challenges(now).await?.put_in(&mut zones);
+        let mut changed = Vec::new();
+        for zone in zones {
+            let serial = self
+                .store
+                .serial(&zone.origin, &zone.content(), now)
+                .await?;
+            let origin = zone.origin.clone();
+            if self
+                .held
+                .write()
+                .unwrap_or_else(|e| e.into_inner())
+                .put(zone, serial)
+            {
+                changed.push(origin);
+            }
+        }
+        Ok(changed)
     }
 
     /// Answers one request, from `from`, over TCP or not.
-    pub fn handle(&self, from: IpAddr, tcp: bool, bytes: &[u8], now: u32) -> Handled {
+    pub async fn handle(&self, from: IpAddr, tcp: bool, bytes: &[u8], now: u32) -> Handled {
         let Ok(request) = Message::from_vec(bytes) else {
             return Handled::default();
         };
         if request.metadata.op_code == OpCode::Update {
-            return self.update(&request, bytes, now);
+            return self.update(&request, bytes, now).await;
         }
         let held = self.held.read().unwrap_or_else(|e| e.into_inner());
         let ask = Ask {
@@ -104,10 +115,13 @@ impl Leader {
 
 impl Leader {
     /// An update: check the signature, then the changes, then make them.
-    fn update(&self, request: &Message, bytes: &[u8], now: u32) -> Handled {
+    async fn update(&self, request: &Message, bytes: &[u8], now: u32) -> Handled {
         let signed = tsig::check(&self.keys, request, bytes, u64::from(now));
         let (code, changed) = match &signed {
-            Signed::Good { mac, .. } => self.apply(request, mac, now),
+            Signed::Good { mac, .. } => self.apply(request, mac, now).await.unwrap_or_else(|e| {
+                eprintln!("update: {e:#}");
+                (ResponseCode::ServFail, Vec::new())
+            }),
             Signed::Unsigned => (ResponseCode::Refused, Vec::new()),
             _ => (ResponseCode::NotAuth, Vec::new()),
         };
@@ -120,20 +134,27 @@ impl Leader {
     }
 
     /// Makes a well-signed update's changes, unless it was seen before.
-    fn apply(&self, request: &Message, mac: &[u8], now: u32) -> (ResponseCode, Vec<String>) {
-        let held = self.held.read().unwrap_or_else(|e| e.into_inner());
-        let changes = match update::changes(&held, request) {
+    async fn apply(
+        &self,
+        request: &Message,
+        mac: &[u8],
+        now: u32,
+    ) -> Result<(ResponseCode, Vec<String>)> {
+        let asked = update::changes(
+            &self.held.read().unwrap_or_else(|e| e.into_inner()),
+            request,
+        );
+        let changes = match asked {
             Ok(changes) => changes,
-            Err(code) => return (code, Vec::new()),
+            Err(code) => return Ok((code, Vec::new())),
         };
-        drop(held);
-        if !lock(&self.seen).first(mac, u64::from(now)) {
-            return (ResponseCode::NoError, Vec::new());
+        if !self.store.first(mac, now).await? {
+            return Ok((ResponseCode::NoError, Vec::new()));
         }
-        if !lock(&self.challenges).apply_all(&changes, now) {
-            return (ResponseCode::Refused, Vec::new());
+        if !self.store.apply(&changes, now).await? {
+            return Ok((ResponseCode::Refused, Vec::new()));
         }
-        (ResponseCode::NoError, self.refresh(now))
+        Ok((ResponseCode::NoError, self.refresh(now).await?))
     }
 }
 

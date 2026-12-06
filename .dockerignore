@@ -1,0 +1,4 @@
+# Not needed to build an image: the git history, builds, CI caches.
+.git
+target
+.ci
