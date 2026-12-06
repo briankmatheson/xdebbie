@@ -1,6 +1,6 @@
 [workspace]
 resolver = "2"
-members = ["crates/xdebbie-core", "crates/xdebbied", "crates/xdctl", "crates/capx"]
+members = ["crates/xdebbie-core", "crates/xdebbied", "crates/xdctl", "crates/capx", "crates/zoneleader"]
 
 [profile.release]
 strip = true   # drop symbols from shipped binaries (workspace-wide)
