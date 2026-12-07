@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.0] - 2026-12-07
+
 ### Added
 - `zoneleader follow`: every box's copy of the mesh's DNS zones, and its
   DNS. It copies each zone from the leader (SOA every 15 s, and at once on
