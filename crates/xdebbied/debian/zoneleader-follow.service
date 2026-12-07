@@ -1,0 +1,35 @@
+# This box's copy of the mesh's DNS zones, and its DNS: `zoneleader follow`
+# (crates/zoneleader/src/follow). Every box runs one, so any box can go
+# away and the others still answer. It starts only once
+# /etc/xdebbie/zoneleader-follow.env says where the leader is, which zones
+# to copy and where to answer (docs/network/dns.md).
+[Unit]
+Description=zoneleader follow: this box's copy of the mesh's DNS zones
+Documentation=file:///usr/share/doc/xdebbied/dns.md
+ConditionPathExists=/etc/xdebbie/zoneleader-follow.env
+Wants=network-online.target
+After=network-online.target xdebbied.service
+
+[Service]
+Environment=ZONELEADER_DIR=/var/lib/zoneleader
+EnvironmentFile=/etc/xdebbie/zoneleader-follow.env
+ExecStart=/usr/bin/zoneleader follow
+# the bridge's address may not be there yet: try again
+Restart=always
+RestartSec=5
+DynamicUser=yes
+StateDirectory=zoneleader
+AmbientCapabilities=CAP_NET_BIND_SERVICE
+CapabilityBoundingSet=CAP_NET_BIND_SERVICE
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectControlGroups=yes
+RestrictAddressFamilies=AF_INET AF_INET6
+SystemCallArchitectures=native
+
+[Install]
+WantedBy=multi-user.target

@@ -25,7 +25,8 @@ boxes it builds an encrypted WireGuard mesh carrying a Geneve overlay, so \
 VMs on every host share one network, with addresses handed out by its own \
 DHCP responder.
 .
-This package contains the xdebbied daemon and the xdctl command-line tool.
+This package contains the xdebbied daemon, the xdctl command-line tool, \
+and zoneleader (each box's copy of the mesh's DNS zones).
 """
 depends = "libvirt-daemon-system, libvirt-clients, qemu-kvm, qemu-utils, cloud-image-utils, lvm2, thin-provisioning-tools, iproute2, nftables, wireguard-tools, ufw, systemd"
 section = "admin"
@@ -33,6 +34,9 @@ priority = "optional"
 assets = [
     ["target/release/xdebbied", "usr/bin/", "755"],
     ["target/release/xdctl", "usr/bin/", "755"],
+    # every box's copy of the mesh's DNS zones (zoneleader-follow.service)
+    ["target/release/zoneleader", "usr/bin/", "755"],
+    ["../../docs/network/dns.md", "usr/share/doc/xdebbied/", "644"],
     # docs live with the copyright file, in /usr/share/doc/xdebbied
     ["../../README.md", "usr/share/doc/xdebbied/", "644"],
     # keeps its old name: postinst and the unit point at BOOTSTRAP.md
@@ -47,7 +51,11 @@ assets = [
 ]
 conf-files = ["/etc/modules-load.d/xdebbie-mesh.conf", "/etc/apparmor.d/local/wg", "/etc/apparmor.d/abstractions/libvirt-qemu.d/xdebbie"]
 maintainer-scripts = "debian/"
-systemd-units = { unit-name = "xdebbied", enable = true }
+systemd-units = [
+    { unit-name = "xdebbied", enable = true },
+    # starts only once /etc/xdebbie/zoneleader-follow.env is written
+    { unit-name = "zoneleader-follow", enable = true },
+]
 
 [dependencies]
 anyhow = "1.0.104"

@@ -395,6 +395,10 @@ conditions, and the agent operations.
 
 ## Z
 
-- **zoneleader**: the one leader for the mesh's DNS zones; CoreDNS
-  secondaries answer the queries. It also takes signed updates for DNS-01
-  challenges. Its README is in `crates/zoneleader`.
+- **zoneleader**: the one leader for the mesh's DNS zones (`zoneleader
+  serve`); every box answers the queries from its own copy. It also takes
+  signed updates for DNS-01 challenges. Its README is in `crates/zoneleader`.
+- **zoneleader follow**: a box's copy of the leader's zones, kept on disk,
+  and that box's DNS: the zones' names from the copy, everything else
+  forwarded. Every box runs one (`zoneleader-follow.service`); see
+  docs/network/dns.md.

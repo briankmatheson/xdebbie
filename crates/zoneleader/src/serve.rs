@@ -22,7 +22,7 @@ async fn handle(leader: &Arc<Leader>, peer: SocketAddr, tcp: bool, bytes: &[u8])
     let Handled { replies, changed } = leader.handle(peer.ip(), tcp, bytes, now()).await;
     if !changed.is_empty() {
         let leader = leader.clone();
-        tokio::spawn(async move { notify::tell_all(&changed, &leader.targets).await });
+        tokio::spawn(async move { notify::tell_all(&changed, &leader.notify_targets()).await });
     }
     replies
 }

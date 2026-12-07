@@ -100,7 +100,7 @@ steps:
       # or it ships whatever xdctl the shared cache last held (v0.20.0 did:
       # an xdctl from before client-config)
       - . ci/compile-cache.sh
-      - cargo build --release -p xdebbied -p xdctl
+      - cargo build --release -p xdebbied -p xdctl -p zoneleader
       - cargo deb -p xdebbied --no-build
       - apt-publish "$CARGO_TARGET_DIR"/debian/xdebbied_*.deb
     when:

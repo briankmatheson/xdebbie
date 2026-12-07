@@ -24,10 +24,13 @@ use crate::zones::Zone;
 
 pub struct Leader {
     pub declared: Declared,
-    /// Who may transfer a zone.
+    /// Who may transfer a zone, besides the boxes.
     pub secondaries: Vec<Net>,
-    /// Where NOTIFY goes when a zone changes.
+    /// Where NOTIFY goes when a zone changes, besides the boxes.
     pub targets: Vec<SocketAddr>,
+    /// The boxes xdebbied last listed: each may transfer the zones and is
+    /// told when one changes, with nothing to set per site.
+    pub boxes: RwLock<Vec<IpAddr>>,
     pub keys: Keys,
     pub store: Store,
     pub built: Mutex<Vec<Zone>>,
@@ -55,9 +58,36 @@ impl Leader {
             targets,
             keys,
             store,
+            boxes: RwLock::default(),
             built: Mutex::default(),
             held: RwLock::default(),
         }
+    }
+
+    /// The boxes xdebbied lists now.
+    pub fn set_boxes(&self, boxes: Vec<IpAddr>) {
+        *self.boxes.write().unwrap_or_else(|e| e.into_inner()) = boxes;
+    }
+
+    /// Who may transfer a zone: the secondaries set, and every box.
+    fn copiers(&self) -> Vec<Net> {
+        let boxes = self.boxes.read().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.secondaries.clone();
+        all.extend(boxes.iter().copied().map(Net::from));
+        all
+    }
+
+    /// Where NOTIFY goes: the targets set, and every box on port 53.
+    pub fn notify_targets(&self) -> Vec<SocketAddr> {
+        let boxes = self.boxes.read().unwrap_or_else(|e| e.into_inner());
+        let mut all = self.targets.clone();
+        for ip in boxes.iter() {
+            let to = SocketAddr::new(*ip, 53);
+            if !all.contains(&to) {
+                all.push(to);
+            }
+        }
+        all
     }
 
     /// Serves a fresh build; returns the zones whose serial moved.
@@ -97,13 +127,14 @@ impl Leader {
         if request.metadata.op_code == OpCode::Update {
             return self.update(&request, bytes, now).await;
         }
+        let copiers = self.copiers();
         let held = self.held.read().unwrap_or_else(|e| e.into_inner());
         let ask = Ask {
             declared: &self.declared,
             held: &held,
             from,
             tcp,
-            secondaries: &self.secondaries,
+            secondaries: &copiers,
         };
         let replies = answer(&ask, &request);
         Handled {
