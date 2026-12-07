@@ -38,6 +38,20 @@ fn declared_with_apps() -> Declared {
     d
 }
 
+/// A UDP socket and a TCP listener on the same loopback port. A free UDP
+/// port's TCP twin may be taken by another test running at the same time,
+/// so take a new port until both are free.
+async fn port_pair() -> (UdpSocket, TcpListener, SocketAddr) {
+    for _ in 0..50 {
+        let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
+        let at = udp.local_addr().unwrap();
+        if let Ok(tcp) = TcpListener::bind(at).await {
+            return (udp, tcp, at);
+        }
+    }
+    panic!("no port free for both UDP and TCP");
+}
+
 /// A leader answering on loopback, letting loopback transfer.
 async fn leader() -> (Arc<Leader>, SocketAddr) {
     let d = declared_with_apps();
@@ -51,9 +65,7 @@ async fn leader() -> (Arc<Leader>, SocketAddr) {
     );
     l.rebuilt(built, 1000).await.unwrap();
     let l = Arc::new(l);
-    let udp = UdpSocket::bind("127.0.0.1:0").await.unwrap();
-    let at = udp.local_addr().unwrap();
-    let tcp = TcpListener::bind(at).await.unwrap();
+    let (udp, tcp, at) = port_pair().await;
     tokio::spawn(serve::udp(udp, l.clone()));
     tokio::spawn(serve::tcp(tcp, l.clone()));
     (l, at)
