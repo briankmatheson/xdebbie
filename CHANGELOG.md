@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.34.1] - 2026-12-07
+
+### Fixed
+- The `zoneleader follow` tests take a loopback port free for both UDP and
+  TCP; a clash with another test failed the 0.34.0 build, which published
+  nothing.
+
 ## [0.34.0] - 2026-12-07
 
 ### Added
