@@ -13,6 +13,7 @@
   - [Clients and the hub](network/clients.md)
   - [Routes and firewall](network/routes-and-firewall.md)
   - [Discovery](network/discovery.md)
+  - [DNS on every box](network/dns.md)
 - [Storage](storage/README.md)
   - [Local disks](storage/local.md)
   - [abe-backed disks](storage/abe.md)

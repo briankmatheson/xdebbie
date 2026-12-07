@@ -33,6 +33,13 @@ impl FromStr for Net {
     }
 }
 
+impl From<IpAddr> for Net {
+    fn from(addr: IpAddr) -> Net {
+        let bits = if addr.is_ipv4() { 32 } else { 128 };
+        Net { addr, bits }
+    }
+}
+
 impl Net {
     /// The address, if this is one address rather than a network.
     pub fn single(&self) -> Option<IpAddr> {

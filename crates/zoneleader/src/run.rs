@@ -64,6 +64,7 @@ async fn rebuild(leader: &Leader, source: &Source) -> Vec<String> {
             return Vec::new();
         }
     };
+    leader.set_boxes(zones::boxes(&leader.declared, &said));
     let built = zones::build(&leader.declared, &said);
     leader.rebuilt(built, now()).await.unwrap_or_else(|e| {
         eprintln!("the store: {e:#}; serving the zones as they were");
@@ -112,6 +113,6 @@ async fn changed(leader: &Leader, source: &Source) {
     let changed = rebuild(leader, source).await;
     if !changed.is_empty() {
         println!("changed: {}", changed.join(", "));
-        notify::tell_all(&changed, &leader.targets).await;
+        notify::tell_all(&changed, &leader.notify_targets()).await;
     }
 }

@@ -1,8 +1,9 @@
 # zoneleader
 
-The one leader for a mesh's DNS zones. CoreDNS answers every query, as a
-`secondary` of each zone; zoneleader decides what the zones hold, and takes
-signed updates for DNS-01 challenges.
+The one leader for a mesh's DNS zones. zoneleader decides what the zones
+hold and takes signed updates for DNS-01 challenges (`serve`); every box
+answers the queries from its own copy of the zones (`follow`, see
+docs/network/dns.md). A CoreDNS `secondary` can copy the zones too.
 
 ## Rules
 

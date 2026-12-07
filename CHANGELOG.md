@@ -7,6 +7,20 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `zoneleader follow`: every box's copy of the mesh's DNS zones, and its
+  DNS. It copies each zone from the leader (SOA every 15 s, and at once on
+  NOTIFY), keeps the last whole copy on disk so a box answers while the
+  leader is away, answers the zones' names itself and forwards the rest to
+  the box's own resolvers. Shipped in the xdebbied package with
+  `zoneleader-follow.service`, which starts once
+  `/etc/xdebbie/zoneleader-follow.env` exists (docs/network/dns.md).
+
+### Changed
+- The zone leader lets every box xdebbied lists transfer its zones and
+  sends each one NOTIFY, with nothing to set per box; NOTIFY goes to every
+  target at once.
+
 ## [0.33.0] - 2026-12-06
 
 ### Added

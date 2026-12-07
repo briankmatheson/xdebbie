@@ -7,7 +7,11 @@
 //! zoneleader render DECLARED.json SAID_DIR OUT_DIR   write the zones as files
 //! zoneleader serve DECLARED.json SOURCE              serve them to secondaries
 //! zoneleader check ZONE                              is this replica serving it?
+//! zoneleader follow                                  a box's copy of the zones, and its DNS
 //! ```
+//!
+//! `follow` runs on every box (follow/mod.rs; its settings in
+//! follow/settings.rs).
 //!
 //! SAID_DIR holds xdebbied's answers: vms.json, hosts.json, mesh.json and
 //! network.json (a missing one counts as empty). SOURCE is such a folder,
@@ -16,7 +20,8 @@
 //! reads it again every 5 seconds. Its settings are in the environment:
 //!
 //! - `ZONELEADER_LISTEN`: the address to answer on (default `0.0.0.0:53`).
-//! - `ZONELEADER_SECONDARIES`: who may transfer the zones, comma-separated
+//! - `ZONELEADER_SECONDARIES`: who may transfer the zones besides the boxes
+//!   xdebbied lists (each box may, and is told of changes), comma-separated
 //!   addresses or networks (`ADDR/BITS`).
 //! - `ZONELEADER_NOTIFY`: where to send NOTIFY, comma-separated `ADDR:PORT`
 //!   (default: each secondary on port 53).
@@ -29,6 +34,7 @@ mod answer;
 mod challenges;
 mod check;
 mod declared;
+mod follow;
 mod held;
 mod keys;
 mod leader;
@@ -100,7 +106,7 @@ fn render(declared: &Path, said_dir: &Path, out: &Path) -> Result<()> {
 }
 
 const USAGE: &str = "usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR \
-    | serve DECLARED.json SOURCE | check ZONE";
+    | serve DECLARED.json SOURCE | check ZONE | follow";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -117,6 +123,7 @@ async fn main() -> Result<()> {
             .await
         }
         [cmd, zone] if cmd == "check" => check::check(zone).await,
+        [cmd] if cmd == "follow" => follow::follow(follow::Settings::from_env()?).await,
         _ => bail!(USAGE),
     }
 }

@@ -52,15 +52,18 @@ fn rand_id() -> u16 {
     (nanos.subsec_nanos() & 0xffff) as u16
 }
 
-/// Tells every secondary about every changed zone, and says how it went.
+/// Tells every secondary about every changed zone, all at once (a box that
+/// is down costs its own wait, not everyone's), and says how it went.
 pub async fn tell_all(changed: &[String], targets: &[SocketAddr]) {
+    let mut all = tokio::task::JoinSet::new();
     for origin in changed {
         for to in targets {
-            let heard = tell(origin, *to).await;
-            println!(
-                "notify {origin} -> {to}: {}",
-                if heard { "answered" } else { "no answer" }
-            );
+            let (origin, to) = (origin.clone(), *to);
+            all.spawn(async move { (tell(&origin, to).await, origin, to) });
         }
+    }
+    while let Some(Ok((heard, origin, to))) = all.join_next().await {
+        let how = if heard { "answered" } else { "no answer" };
+        println!("notify {origin} -> {to}: {how}");
     }
 }

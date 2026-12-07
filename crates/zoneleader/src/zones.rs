@@ -48,6 +48,13 @@ fn parts(d: &Declared, said: &Said) -> Parts {
     }
 }
 
+/// Every box's mesh address, as xdebbied lists them: the boxes that may
+/// copy the zones (`zoneleader follow`) and are told when one changes.
+pub fn boxes(d: &Declared, said: &Said) -> Vec<std::net::IpAddr> {
+    let boxes = xdebbie::hosts(said, d.ns_address);
+    boxes.values().map(|ip| std::net::IpAddr::V4(*ip)).collect()
+}
+
 /// A reserved address's declared name, else `reserved-C-D`.
 fn reserved_name(d: &Declared, ip: Ipv4Addr) -> String {
     let [_, _, c, e] = ip.octets();
