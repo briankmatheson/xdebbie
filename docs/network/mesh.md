@@ -114,8 +114,8 @@ The overlay bridge is the libvirt network `xdebbie`, bridge
 
 `fdb = "derived"` (the default) installs static FDB entries for each peer's
 bridge MAC and its 16 slot MACs, and the tunnels neither learn nor flood
-unknown unicast. VM MACs, though, come from the VM's id (`52:54:00:` plus
-the id's first three bytes), not from the slots. So in `derived` mode a VM
+unknown unicast. VM MACs, though, are picked per VM
+([VM MACs](addresses-and-dhcp.md#vm-macs)), not from the slots. So in `derived` mode a VM
 on box 0 may not reach a VM on box 1.
 
 `fdb = "learn"` turns learning and flooding on for the tunnels: the bridges
@@ -125,8 +125,8 @@ you a mesh that works in one direction, which is a fun afternoon.
 
 ## The MAC fence
 
-A VM's MAC comes from its id (`52:54:00:` plus the id's first three
-bytes), and a second copy of a VM has the same MAC and the same address as
+A VM's MAC is stored on its record
+([VM MACs](addresses-and-dhcp.md#vm-macs)), and a second copy of a VM has the same MAC and the same address as
 the first. Started by mistake on another box (xdebbie issue #64), it
 answers ARP for the real VM, takes its DHCP lease, and talks to the
 cluster as if it were the VM. The fence keeps such a copy off the overlay.

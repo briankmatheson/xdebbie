@@ -41,6 +41,7 @@ impl Store {
                 return Err(e).with_context(|| format!("reading state file {}", path.display()));
             }
         };
+        report_mac_problems(&BTreeMap::new(), &state.vms);
         Ok(Self {
             inner: Arc::new(RwLock::new(state)),
             path: Some(Arc::new(path)),
@@ -71,6 +72,20 @@ impl Store {
         }
         *g = next;
         Ok(r)
+    }
+}
+
+/// Log, as errors, the MAC problems (`mac::problems`) in `after` that
+/// `before` did not have: two records sharing a MAC, or one in the box
+/// space. The leader never assigns such a MAC, so they come from a state
+/// file or a mirror of an older leader. Each is logged once, when it
+/// appears; the API shows it as `macProblem` for as long as it lasts.
+pub fn report_mac_problems(before: &BTreeMap<Uuid, Vm>, after: &BTreeMap<Uuid, Vm>) {
+    let old = xdebbie_core::mac::problems(before.values());
+    for (id, why) in xdebbie_core::mac::problems(after.values()) {
+        if old.get(&id) != Some(&why) {
+            tracing::error!(%id, "vm MAC: {why}");
+        }
     }
 }
 

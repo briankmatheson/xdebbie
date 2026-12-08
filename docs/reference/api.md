@@ -170,8 +170,8 @@ Host body:
 |---|---|---|
 | GET | `/v1/vms` | All VMs. `?selector=KEY=VALUE,KEY2=VALUE2` filters by labels |
 | GET | `/v1/dns` | Names and addresses for a DNS zone: `{vms, hosts, mesh, network}` in the shapes of `/v1/vms`, `/v1/hosts`, `/v1/mesh` and `/v1/network`, cut down to VM names and mesh addresses, box names and URIs, peers' `box` and `endpoint`, and `reserved`. The `dns_token_file` token opens this route only |
-| PUT | `/v1/vms/{uuid}` | Idempotent create. 201 new, 200 same spec, 409 different spec or duplicate name |
-| GET | `/v1/vms/{uuid}` | |
+| PUT | `/v1/vms/{uuid}` | Idempotent create. 201 new, 200 same spec, 409 different spec or duplicate name. The leader assigns the VM a `mac` no other record has ([VM MACs](../network/addresses-and-dhcp.md#vm-macs)) |
+| GET | `/v1/vms/{uuid}` | The VM record, with its `mac`, and `macProblem` if another record shares that MAC or it is in the boxes' own space |
 | DELETE | `/v1/vms/{uuid}` | 202; poll GET until 404. A VM labelled `xdebbie.io/protected=true` is refused unless `?force=true` |
 | POST | `/v1/vms/{uuid}/start` | Desired power on |
 | POST | `/v1/vms/{uuid}/stop` | Desired power off (ACPI shutdown) |

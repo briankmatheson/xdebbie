@@ -133,6 +133,7 @@ impl Mirror {
         {
             return Ok(false);
         }
+        crate::store::report_mac_problems(&cur.vms, &next_vms);
         self.store
             .update(move |s| {
                 s.hosts = next_hosts;

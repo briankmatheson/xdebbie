@@ -623,6 +623,17 @@ pub struct Vm {
     /// the (MAC, IP) pair is part of the VM record rather than a lease.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub ip: Option<std::net::Ipv4Addr>,
+    /// The overlay NIC's MAC, picked by the leader when it creates the
+    /// record (`mac::assign`), unique across the store. `None` on records
+    /// from before MACs were stored: those keep the MAC derived from the
+    /// id, so running VMs, DHCP and the fence see no change. Read it with
+    /// `mac()`, never directly.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mac: Option<String>,
+    /// Filled in API answers only, never stored: what is wrong with this
+    /// VM's MAC (`mac::problems`), e.g. another record shares it.
+    #[serde(default, skip_deserializing, skip_serializing_if = "Option::is_none")]
+    pub mac_problem: Option<String>,
     /// Network block volumes backing this VM (empty for local storage).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub disks: Vec<Disk>,
@@ -749,22 +760,26 @@ impl Vm {
     pub fn provider_id(&self) -> String {
         format!("xdebbie://{}", self.id)
     }
-    /// Locally-administered, deterministic MAC derived from the VM id.
+    /// The overlay NIC's MAC: the stored one, or for a record from before
+    /// MACs were stored, the one derived from the id (`mac::derived`).
     pub fn mac(&self) -> String {
-        let b = self.id.as_bytes();
-        format!("52:54:00:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2])
+        crate::mac::format(&self.mac_bytes())
     }
-    /// MAC of the storage NIC (`Host::storage_bridge`): the same three
-    /// id bytes as `mac()` under `52:54:24`, so the two are told apart at a
-    /// glance and never collide.
+    /// MAC of the storage NIC (`Host::storage_bridge`): the same last three
+    /// bytes as `mac()` under `52:54:24`, so the two are told apart at a
+    /// glance, never collide, and are unique when `mac()` is.
     pub fn storage_mac(&self) -> String {
-        let b = self.id.as_bytes();
-        format!("52:54:24:{:02x}:{:02x}:{:02x}", b[0], b[1], b[2])
+        let m = self.mac_bytes();
+        crate::mac::format(&[0x52, 0x54, 0x24, m[3], m[4], m[5]])
     }
-    /// `mac()` as bytes, for comparing against DHCP `chaddr`.
+    /// `mac()` as bytes, for comparing against DHCP `chaddr`. A stored MAC
+    /// that does not parse (a hand-edited state file) falls back to the
+    /// derived one, which `mac::problems` then checks like any other.
     pub fn mac_bytes(&self) -> [u8; 6] {
-        let b = self.id.as_bytes();
-        [0x52, 0x54, 0x00, b[0], b[1], b[2]]
+        self.mac
+            .as_deref()
+            .and_then(crate::mac::parse)
+            .unwrap_or_else(|| crate::mac::derived(&self.id))
     }
     /// Does this VM count against a host's capacity?
     pub fn consumes_capacity(&self) -> bool {
@@ -1371,11 +1386,48 @@ mod name_tests {
             migrate_to: None,
             reboot_generation: 0,
             observed_reboot_generation: 0,
+            mac: None,
+            mac_problem: None,
             created: Utc::now(),
             updated: Utc::now(),
         }
     }
     const ID: &str = "06a27c90-3517-4d5d-a41a-6e232b58b152";
+
+    /// A record stored before MACs were: no `mac` key, so it keeps the MAC
+    /// derived from its id, and its storage NIC the same tail.
+    #[test]
+    fn a_record_without_a_stored_mac_keeps_the_derived_one() {
+        let mut j = serde_json::to_value(vm("w1-cp-a", ID, &[], true)).unwrap();
+        assert!(j.get("mac").is_none());
+        j["macProblem"] = "ignored on read".into();
+        let v: Vm = serde_json::from_value(j).unwrap();
+        assert_eq!(v.mac(), "52:54:00:06:a2:7c");
+        assert_eq!(v.storage_mac(), "52:54:24:06:a2:7c");
+        assert_eq!(v.mac_problem, None);
+    }
+
+    #[test]
+    fn a_stored_mac_wins_over_the_derived_one() {
+        let mut v = vm("w1-cp-a", ID, &[], true);
+        v.mac = Some("52:54:00:aa:bb:cc".into());
+        assert_eq!(v.mac(), "52:54:00:aa:bb:cc");
+        assert_eq!(v.mac_bytes(), [0x52, 0x54, 0, 0xaa, 0xbb, 0xcc]);
+        assert_eq!(v.storage_mac(), "52:54:24:aa:bb:cc");
+    }
+
+    #[test]
+    fn shared_and_box_space_macs_are_problems() {
+        let a = vm("a", "6ba7b810-9dad-11d1-80b4-00c04fd430c8", &[], false);
+        let b = vm("b", "6ba7b8ff-0000-4000-8000-000000000000", &[], false);
+        let c = vm("c", "23010500-0000-4000-8000-000000000000", &[], false);
+        let d = vm("d", ID, &[], false);
+        let p = crate::mac::problems([&a, &b, &c, &d].into_iter());
+        assert!(p[&a.id].contains("shared with b"), "{p:?}");
+        assert!(p[&b.id].contains("shared with a"), "{p:?}");
+        assert!(p[&c.id].contains("boxes' own space"), "{p:?}");
+        assert!(!p.contains_key(&d.id));
+    }
 
     #[test]
     fn the_id_is_its_uuid_in_url_safe_base64() {

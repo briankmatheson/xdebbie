@@ -4,6 +4,7 @@
 //! This crate is deliberately free of I/O: everything here is pure data and
 //! pure functions, so the scheduler can be tested exhaustively.
 
+pub mod mac;
 pub mod model;
 pub mod scheduler;
 

@@ -216,6 +216,9 @@ conditions, and the agent operations.
 
 ## M
 
+- **MAC** (VM): the overlay NIC's address, stored on the VM record and
+  unique across them; `macProblem` marks a clash.
+  [VM MACs](network/addresses-and-dhcp.md#vm-macs)
 - **MAC fence** (`[mesh] fence`, `table bridge xdebbie_fence`): drops
   frames from tunnels that carry the MAC of a VM running on this box, and
   logs (or drops) local VMs' frames from MACs that are not this box's VMs.

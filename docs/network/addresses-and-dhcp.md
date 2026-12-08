@@ -9,8 +9,9 @@ server must serve the bridge.
 
 ## How a VM gets its address
 
-1. **The MAC comes from the VM's id**: `52:54:00:` plus the first three
-   bytes of its UUID.
+1. **The MAC is picked at creation and is unique.** The leader stores it
+   on the VM record ([VM MACs](#vm-macs)): usually `52:54:00:` plus the
+   first three bytes of the VM's UUID.
 2. **The address is picked at creation**, in the same store write as the VM
    record (`PUT /v1/vms/{id}`): the lowest free address in the pool, or the
    one you asked for with `--ip`. It shows in `xdctl vm ls` at once, before
@@ -27,6 +28,33 @@ discovery on, one leader allocates for the whole cluster from its own pool,
 so VMs keep leader addresses wherever they run, and the cluster holds at
 most 253 VMs until you widen that box's pool. That is why every box forwards
 for the whole overlay, not just its `/24` ([NAT](#nat-and-dns-for-vms)).
+
+## VM MACs
+
+Every VM record holds a MAC that no other record holds. The leader picks
+it in the same store write as the address:
+
+- First choice: `52:54:00:` plus the first three bytes of the VM's id.
+- If another record already has that MAC, or it falls in the boxes' own
+  space (`52:54:00:23:...` bridge and slot MACs, `52:54:00:24:...` storage
+  bridge MACs), the leader walks on through the `52:54:00` space in fixed
+  steps from it and takes the first free MAC outside the boxes' space.
+  The create still succeeds: the id is the client's (capx uses the
+  Machine's UID), and refusing it would only make capx retry forever.
+- Every record counts, `Deleting` ones too, until the record is gone.
+
+The storage NIC, when there is one, has the same last three bytes under
+`52:54:24`, so it is unique too. `xdctl vm describe` shows the MAC as
+`mac`.
+
+VMs created before MACs were stored have no `mac` in their record and
+keep the MAC derived from their id, so their DHCP answers and the MAC fence
+do not change. If two records ever share a MAC (a store mirrored from an
+older leader), or an old record's MAC is in the boxes' space, xdebbied logs
+an error when the store loads or the mirror brings it, and the API shows
+`macProblem` on the VM. Replace one of the VMs: a running VM's MAC is never
+changed under it. Upgrade every box: an older box ignores the stored MAC
+and derives one from the id.
 
 ## The layout
 
