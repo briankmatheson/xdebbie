@@ -202,6 +202,9 @@ conditions, and the agent operations.
 
 - **keepalive**: WireGuard's persistent keepalive, 25 seconds.
   [The underlay](network/mesh.md#the-underlay-wireguard)
+- **kept disk** (`xdctl vm rm --keep-disks`): a deleted VM's root or data
+  disk left in place, renamed `NAME-kept-ID`.
+  [Keep the disks](compute/vms.md#keep-the-disks)
 
 ## L
 

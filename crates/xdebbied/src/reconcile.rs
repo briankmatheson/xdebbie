@@ -939,6 +939,8 @@ mod tests {
         /// whether the next populate should fail (once).
         allocated: Mutex<u32>,
         released: Mutex<Vec<String>>,
+        /// abe volumes a delete with `keep_disks` left on abe.
+        kept: Mutex<Vec<String>>,
         fail_populate_once: Mutex<bool>,
         /// (domain, volume id) pairs currently plugged in.
         plugged: Mutex<Vec<(String, String)>>,
@@ -1083,8 +1085,12 @@ mod tests {
                 .lock()
                 .unwrap()
                 .remove(&(h.name.clone(), v.domain_name()));
-            self.released
-                .lock()
+            let gone = if v.keep_disks {
+                &self.kept
+            } else {
+                &self.released
+            };
+            gone.lock()
                 .unwrap()
                 .extend(v.disks.iter().map(|d| d.id.clone()));
             Ok(())
@@ -1211,6 +1217,7 @@ mod tests {
                             observed_reboot_generation: 0,
                             mac: None,
                             mac_problem: None,
+                            keep_disks: false,
                             created: now,
                             updated: now,
                         },
@@ -1274,6 +1281,7 @@ mod tests {
             observed_reboot_generation: 0,
             mac: None,
             mac_problem: None,
+            keep_disks: false,
             created: now,
             updated: now,
         }
@@ -1353,6 +1361,57 @@ mod tests {
         assert!(store.read().await.vms.is_empty());
         assert_eq!(
             fake.released.lock().unwrap().as_slice(),
+            [format!("{:032x}", 1)]
+        );
+    }
+
+    /// A delete with `keep_disks` reaches the hypervisor with the wish on
+    /// the VM: the record goes, the abe volumes stay. A VM that was never
+    /// placed has nothing to keep and just goes.
+    #[tokio::test]
+    async fn a_delete_that_keeps_the_disks_leaves_them_on_abe() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("s.json")).unwrap();
+        let mut h = host("a", "r1");
+        h.abe = Some("http://10.22.0.1:80".into());
+        store
+            .update(|s| s.hosts.insert("a".into(), h))
+            .await
+            .unwrap();
+        let fake = Arc::new(Fake::default());
+        *fake.abe_cap.lock().unwrap() = Some(abe_cap(100, 0));
+        let r = Reconciler {
+            store: store.clone(),
+            hv: fake.clone(),
+            cfg: Arc::new(cfg()),
+            mesh: None,
+            leadership: test_leader(),
+            abe_ledger: Arc::default(),
+            fence: Default::default(),
+        };
+        let v = vm(abe_spec("keep-vm", 8));
+        let id = v.id;
+        store.update(|s| s.vms.insert(id, v)).await.unwrap();
+        r.tick().await.unwrap();
+        assert_eq!(store.read().await.vms[&id].phase, VmPhase::Running);
+
+        let mut unplaced = vm(abe_spec("never-placed", 8));
+        unplaced.phase = VmPhase::Deleting;
+        unplaced.keep_disks = true;
+        store
+            .update(|s| {
+                let v = s.vms.get_mut(&id).unwrap();
+                v.phase = VmPhase::Deleting;
+                v.keep_disks = true;
+                s.vms.insert(unplaced.id, unplaced);
+            })
+            .await
+            .unwrap();
+        r.tick().await.unwrap();
+        assert!(store.read().await.vms.is_empty());
+        assert!(fake.released.lock().unwrap().is_empty(), "nothing deleted");
+        assert_eq!(
+            fake.kept.lock().unwrap().as_slice(),
             [format!("{:032x}", 1)]
         );
     }

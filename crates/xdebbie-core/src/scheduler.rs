@@ -445,6 +445,7 @@ mod tests {
             observed_reboot_generation: 0,
             mac: None,
             mac_problem: None,
+            keep_disks: false,
             created: Utc::now(),
             updated: Utc::now(),
         }

@@ -487,10 +487,16 @@ enum VmCmd {
         #[arg(long)]
         dry_run: bool,
     },
+    /// Delete a VM and its disks.
     Rm {
         id: String,
+        /// Delete a VM labelled xdebbie.io/protected=true.
         #[arg(long)]
         force: bool,
+        /// Keep its root and data disks (renamed NAME-kept-ID); the
+        /// domain and seed still go.
+        #[arg(long)]
+        keep_disks: bool,
     },
     Start {
         id: String,
@@ -694,6 +700,28 @@ impl Api {
             _ => bail!("{id} is ambiguous"),
         }
     }
+}
+
+/// The query of `DELETE /v1/vms/ID` for `vm rm`'s flags.
+fn rm_query(force: bool, keep_disks: bool) -> String {
+    let flags = [("force", force), ("keep_disks", keep_disks)];
+    let set: Vec<String> = flags
+        .iter()
+        .filter(|(_, on)| *on)
+        .map(|(k, _)| format!("{k}=true"))
+        .collect();
+    if set.is_empty() {
+        String::new()
+    } else {
+        format!("?{}", set.join("&"))
+    }
+}
+
+#[test]
+fn vm_rm_query() {
+    assert_eq!(rm_query(false, false), "");
+    assert_eq!(rm_query(true, false), "?force=true");
+    assert_eq!(rm_query(true, true), "?force=true&keep_disks=true");
 }
 
 /// Error text from an API body: `{"error": ..}` or `{"errors": [{field, message}]}`.
@@ -2124,13 +2152,16 @@ fn main() -> Result<()> {
                     Some(body),
                 )?)?;
             }
-            VmCmd::Rm { id, force } => {
-                let path = if force {
-                    format!("/vms/{}?force=true", api.resolve(&id)?)
-                } else {
-                    format!("/vms/{}", api.resolve(&id)?)
-                };
-                api.call(Method::DELETE, &path, None)?;
+            VmCmd::Rm {
+                id,
+                force,
+                keep_disks,
+            } => {
+                let path = format!("/vms/{}{}", api.resolve(&id)?, rm_query(force, keep_disks));
+                let v = api.call(Method::DELETE, &path, None)?;
+                if keep_disks && let Some(m) = v["message"].as_str() {
+                    println!("{m}");
+                }
             }
             VmCmd::Start { id } => {
                 api.call(

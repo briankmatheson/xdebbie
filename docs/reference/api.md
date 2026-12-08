@@ -172,13 +172,13 @@ Host body:
 | GET | `/v1/dns` | Names and addresses for a DNS zone: `{vms, hosts, mesh, network}` in the shapes of `/v1/vms`, `/v1/hosts`, `/v1/mesh` and `/v1/network`, cut down to VM names and mesh addresses, box names and URIs, peers' `box` and `endpoint`, and `reserved`. The `dns_token_file` token opens this route only |
 | PUT | `/v1/vms/{uuid}` | Idempotent create. 201 new, 200 same spec, 409 different spec or duplicate name. The leader assigns the VM a `mac` no other record has ([VM MACs](../network/addresses-and-dhcp.md#vm-macs)) |
 | GET | `/v1/vms/{uuid}` | The VM record, with its `mac`, and `macProblem` if another record shares that MAC or it is in the boxes' own space |
-| DELETE | `/v1/vms/{uuid}` | 202; poll GET until 404. A VM labelled `xdebbie.io/protected=true` is refused unless `?force=true` |
+| DELETE | `/v1/vms/{uuid}` | 202; poll GET until 404. Deletes the VM and all its disks. A VM labelled `xdebbie.io/protected=true` is refused unless `?force=true`. `?keep_disks=true` keeps its root and data disks, renamed `NAME-kept-ID` (abe volumes keep their ids); it sets `keepDisks` on the record and `message` says where they stay. A repeat can turn `keep_disks` on, never off ([Keep the disks](../compute/vms.md#keep-the-disks)) |
 | POST | `/v1/vms/{uuid}/start` | Desired power on |
 | POST | `/v1/vms/{uuid}/stop` | Desired power off (ACPI shutdown) |
 | POST | `/v1/vms/{uuid}/reboot` | Running VMs only |
 | POST | `/v1/vms/{uuid}/migrate` | `{"host": "box2"}`, or `{}` for the scheduler's choice |
 | POST | `/v1/schedule` | Dry run. Body is a VmSpec; returns ranked hosts or 422 with reasons |
-| POST | `/v1/agent/{op}` | Internal. This box, never forwarded: the leader's hypervisor calls for hosts this daemon owns (`inventory`, `abe-utilization`, `refresh-endpoints`, `state`, `prepare-disks`, `provision`, `start`, `shutdown`, `reboot`, `destroy`, `addresses`, `tap-owners`, `migrate`, `expect`, `attach-volume`, `detach-volume`). A request for a host that is not one of this box's own `[[hosts]]` is refused with 409. `expect` (`{host, vm, why: "arriving"}`) tells this box's [MAC fence](../network/mesh.md#the-mac-fence) a VM is about to arrive. Body `{host, vm, ...}`, reply the call's result; cluster token or peer certificate |
+| POST | `/v1/agent/{op}` | Internal. This box, never forwarded: the leader's hypervisor calls for hosts this daemon owns (`inventory`, `abe-utilization`, `refresh-endpoints`, `state`, `prepare-disks`, `provision`, `start`, `shutdown`, `reboot`, `destroy`, `addresses`, `destroy-keeping-disks`, `tap-owners`, `migrate`, `expect`, `attach-volume`, `detach-volume`). A request for a host that is not one of this box's own `[[hosts]]` is refused with 409. `expect` (`{host, vm, why: "arriving"}`) tells this box's [MAC fence](../network/mesh.md#the-mac-fence) a VM is about to arrive. Body `{host, vm, ...}`, reply the call's result; cluster token or peer certificate |
 
 VmSpec:
 
@@ -196,7 +196,8 @@ is what Cluster API does anyway.
 
 Vm status fields: `phase` (`Pending`, `Provisioning`, `Running`, `Stopped`,
 `Migrating`, `Deleting`, `Failed`), `host`, `addresses[{type, address}]`,
-`message` (last error or wait reason).
+`message` (last error or wait reason), `keepDisks` (only when a delete
+asked to keep the disks).
 
 ## Volumes
 

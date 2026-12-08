@@ -610,6 +610,15 @@ impl Virsh {
     fn data_vol(vm: &Vm) -> String {
         format!("{}-data.raw", vm.domain_name())
     }
+    /// The VM's root and data volumes in the pool, each with the name it
+    /// takes when the VM is deleted with `keep_disks`.
+    fn pool_disks(vm: &Vm) -> [(String, String); 2] {
+        let kept = vm.kept_name();
+        [
+            (Self::disk_vol(vm), format!("{kept}.qcow2")),
+            (Self::data_vol(vm), format!("{kept}-data.raw")),
+        ]
+    }
 
     /// Thin qcow2 overlay on the host-local base image, or LVM snapshot if configured.
     async fn ensure_disk(&self, host: &Host, vm: &Vm) -> Result<()> {
@@ -1065,6 +1074,99 @@ impl Virsh {
             }
         }
         first_err.map_or(Ok(()), Err)
+    }
+
+    /// Power off and undefine the domain, if there is one. The disks stay:
+    /// `destroy` decides what happens to them.
+    async fn undefine(&self, host: &Host, vm: &Vm) -> Result<()> {
+        if self.state(host, vm).await?.is_none() {
+            return Ok(());
+        }
+        let d = vm.domain_ref();
+        let _ = self.run(&host.uri, &["destroy", &d]).await; // may be off already
+        let flags = ["--nvram", "--managed-save", "--snapshots-metadata"];
+        let mut args = vec!["undefine", d.as_str()];
+        args.extend(flags);
+        self.run(&host.uri, &args).await.map(drop)
+    }
+
+    async fn delete_vol(&self, host: &Host, vol: &str) -> Result<()> {
+        if !self.vol_exists(host, vol).await {
+            return Ok(());
+        }
+        let pool = host.storage_pool.as_str();
+        self.run(&host.uri, &["vol-delete", "--pool", pool, vol])
+            .await
+            .map(drop)
+    }
+
+    /// Delete the VM's local root and data disks: its LVs, and the pool's
+    /// qcow2 root and raw data volume (the raw one used to be left behind,
+    /// and a new VM of the same name then got the old data).
+    async fn remove_local_disks(&self, host: &Host, vm: &Vm) -> Result<()> {
+        if let Some(ref lvm) = self.lvm {
+            let _ = lvm.remove_disks(&vm.domain_name());
+        }
+        for (vol, _) in Self::pool_disks(vm) {
+            self.delete_vol(host, &vol).await?;
+        }
+        Ok(())
+    }
+
+    /// Rename the VM's local root and data disks to `Vm::kept_name`. Disks
+    /// are found by the VM's name, and a provision reuses one it finds (a
+    /// retry after a crash), so under the old name a new VM of that name
+    /// would boot the old disk.
+    async fn keep_local_disks(&self, host: &Host, vm: &Vm) -> Result<()> {
+        if let Some(ref lvm) = self.lvm {
+            lvm.keep_disks(&vm.domain_name(), &vm.kept_name())?;
+        }
+        // An earlier try may have renamed a file libvirt still lists.
+        self.run(&host.uri, &["pool-refresh", &host.storage_pool])
+            .await?;
+        for (vol, kept) in Self::pool_disks(vm) {
+            self.rename_vol(host, &vol, &kept).await?;
+        }
+        Ok(())
+    }
+
+    /// virsh cannot rename a volume, so rename its file and refresh the
+    /// pool. Only on this box's own libvirt, where the file is.
+    async fn rename_vol(&self, host: &Host, from: &str, to: &str) -> Result<()> {
+        if !self.vol_exists(host, from).await {
+            return Ok(()); // none, or kept by an earlier try
+        }
+        if self.vol_exists(host, to).await {
+            bail!("cannot keep {from}: {to} exists already");
+        }
+        if !host.uri.starts_with("qemu:///") {
+            bail!("only {}'s own xdebbied can keep its disks", host.name);
+        }
+        let pool = host.storage_pool.as_str();
+        let path = self
+            .run(&host.uri, &["vol-path", "--pool", pool, from])
+            .await?;
+        let path = std::path::PathBuf::from(path.trim());
+        let new = path.with_file_name(to);
+        tokio::fs::rename(&path, &new)
+            .await
+            .with_context(|| format!("renaming {} to {}", path.display(), new.display()))?;
+        self.run(&host.uri, &["pool-refresh", pool]).await?;
+        tracing::info!(volume = %from, "kept {from} as {}", new.display());
+        Ok(())
+    }
+
+    /// Disconnect the VM's abe disks and give their claims back, but leave
+    /// the volumes on abe. They are named by the VM's id, never its name,
+    /// so no new VM finds them.
+    async fn keep_abe_disks(&self, vm: &Vm) -> Result<()> {
+        for d in &vm.disks {
+            self.nvme.disconnect(d.nqn()).await?;
+            self.release_claim(d).await;
+            self.guard.forget(&d.id);
+            tracing::info!(vm = %vm.spec.name, disk = ?d.role, "kept abe volume {} on {}", d.id, d.server);
+        }
+        Ok(())
     }
 
     /// Build a NoCloud seed locally and upload it through libvirt.
@@ -2118,38 +2220,21 @@ impl Hypervisor for Virsh {
             .map(drop)
     }
 
+    /// Power off and undefine the domain, delete its seed, then delete the
+    /// VM's disks or, with `keep_disks`, keep them under `Vm::kept_name`.
+    /// Every step is safe to repeat: the reconciler calls this until it
+    /// succeeds.
     async fn destroy(&self, host: &Host, vm: &Vm) -> Result<()> {
-        let d = vm.domain_ref();
-        if self.state(host, vm).await?.is_some() {
-            let _ = self.run(&host.uri, &["destroy", &d]).await;
-            self.run(
-                &host.uri,
-                &[
-                    "undefine",
-                    &d,
-                    "--nvram",
-                    "--managed-save",
-                    "--snapshots-metadata",
-                ],
-            )
-            .await?;
+        self.undefine(host, vm).await?;
+        // Made from the spec; nothing in it is worth keeping.
+        self.delete_vol(host, &Self::seed_vol(vm)).await?;
+        if vm.keep_disks {
+            self.keep_local_disks(host, vm).await?;
+            self.keep_abe_disks(vm).await
+        } else {
+            self.remove_local_disks(host, vm).await?;
+            self.release_disks(vm).await
         }
-
-        // Clean up LVM volumes if using LVM
-        if let Some(ref lvm) = self.lvm {
-            let _ = lvm.remove_disks(&vm.domain_name());
-        }
-        for vol in [Self::disk_vol(vm), Self::seed_vol(vm)] {
-            if self.vol_exists(host, &vol).await {
-                self.run(
-                    &host.uri,
-                    &["vol-delete", "--pool", &host.storage_pool, &vol],
-                )
-                .await?;
-            }
-        }
-        self.release_disks(vm).await?;
-        Ok(())
     }
 
     async fn copy_volume(
@@ -2521,7 +2606,10 @@ impl Hypervisor for Virsh {
             ],
         )
         .await?;
-        for vol in [Self::disk_vol(vm), Self::seed_vol(vm)] {
+        // Every disk travelled with the VM, the data disk too; what stays
+        // here is a stale copy a new VM of the same name would pick up.
+        let vols = [Self::disk_vol(vm), Self::data_vol(vm), Self::seed_vol(vm)];
+        for vol in vols {
             let _ = self
                 .run(&src.uri, &["vol-delete", "--pool", &src.storage_pool, &vol])
                 .await;
@@ -2861,5 +2949,44 @@ mod tests {
             "{nc}"
         );
         assert!(!network_config(&vm, None, None).contains("storage"));
+    }
+}
+
+#[cfg(test)]
+mod keep_tests {
+    use super::Virsh;
+    use xdebbie_core::Vm;
+
+    fn vm(name: &str, id: &str) -> Vm {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "phase": "Deleting", "power": "Off",
+            "spec": {"name": name, "vcpus": 1, "memoryMib": 512, "diskGib": 8, "image": "img"},
+            "created": "2026-12-08T00:00:00Z", "updated": "2026-12-08T00:00:00Z"
+        }))
+        .unwrap()
+    }
+
+    /// Both pool disks are deleted or kept, the raw data disk too, and a
+    /// kept disk's name is one no later VM of the same name looks for.
+    #[test]
+    fn kept_pool_disks_take_a_name_no_new_vm_uses() {
+        let old = vm("web1", "06a27c90-3517-4d5d-a41a-6e232b58b152");
+        let id = "06a27c90-3517-4d5d-a41a-6e232b58b152";
+        assert_eq!(
+            Virsh::pool_disks(&old),
+            [
+                ("web1.qcow2".into(), format!("web1-kept-{id}.qcow2")),
+                ("web1-data.raw".into(), format!("web1-kept-{id}-data.raw")),
+            ]
+        );
+        let new = vm("web1", "fbffbf00-0000-4000-8000-0000000000ff");
+        let wanted: Vec<String> = Virsh::pool_disks(&new)
+            .into_iter()
+            .map(|(n, _)| n)
+            .collect();
+        for (_, kept) in Virsh::pool_disks(&old) {
+            assert!(!wanted.contains(&kept), "{kept}");
+        }
+        assert_ne!(old.kept_name(), new.kept_name());
     }
 }

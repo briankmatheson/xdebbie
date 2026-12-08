@@ -45,7 +45,7 @@ see another box's, ask that box's `GET /v1/network` directly.
 | `xdctl vm ls [-l KEY=VALUE,...]` | List VMs, optionally by label selector. Aliases: `list`, `show`, `get`. |
 | `xdctl vm describe VM` | One VM's full record (JSON). Takes a name or id. |
 | `xdctl vm create NAME --image IMAGE [options]` | Create a VM. See below. |
-| `xdctl vm rm VM [--force]` | Delete a VM. `--force` is needed for a VM labelled `xdebbie.io/protected=true`. |
+| `xdctl vm rm VM [--force] [--keep-disks]` | Delete a VM and all its disks. `--force` is needed for a VM labelled `xdebbie.io/protected=true`. `--keep-disks` keeps its root and data disks, renamed `NAME-kept-ID`, and prints where ([Keep the disks](../compute/vms.md#keep-the-disks)). |
 | `xdctl vm start VM` | Power on. |
 | `xdctl vm stop VM` | ACPI shutdown. |
 | `xdctl vm reboot VM` | Reboot a running VM. |

@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `xdctl vm rm --keep-disks` (`DELETE /v1/vms/ID?keep_disks=true`) deletes
+  a VM but keeps its root and data disks, renamed `NAME-kept-ID` so a new
+  VM with the same name never boots them; abe volumes are disconnected and
+  released, not deleted. It combines with `--force` for a protected VM;
+  a repeated delete can turn it on, never off. Every box needs this
+  xdebbied first: an older box is not asked, and the VM waits in
+  `Deleting` until it is upgraded (docs/compute/vms.md).
+
 ### Fixed
 - VM MACs are unique. The leader assigns each new VM a MAC under the same
   lock as its address and stores it on the record: `52:54:00:` plus the
@@ -16,6 +25,9 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   the MAC derived from their id. Two records sharing a MAC are logged as
   an error and shown as `macProblem` in `GET /v1/vms`. Upgrade every box:
   an older one derives MACs from the id.
+- Deleting a VM on local storage without LVM now deletes its raw data disk
+  (`NAME-data.raw`) too; a new VM of the same name used to get the old
+  data. A live migration no longer leaves that disk behind on the old host.
 
 ## [0.34.1] - 2026-12-07
 
