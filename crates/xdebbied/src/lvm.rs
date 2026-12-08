@@ -412,6 +412,24 @@ impl LvmManager {
         Ok(())
     }
 
+    /// Rename a deleted VM's root and data LVs from `vm_name` to `kept`
+    /// (`Vm::kept_name`), so they outlive it and no new VM of that name
+    /// finds them. Safe to repeat: an LV already renamed is skipped.
+    pub fn keep_disks(&self, vm_name: &str, kept: &str) -> Result<()> {
+        for suffix in ["root", "data"] {
+            let (from, to) = (format!("{vm_name}-{suffix}"), format!("{kept}-{suffix}"));
+            if !self.lv_exists(&from)? {
+                continue;
+            }
+            if self.lv_exists(&to)? {
+                anyhow::bail!("cannot keep {}/{from}: {to} exists already", self.vg_name);
+            }
+            lvm_cmd(&["lvrename", &self.vg_name, &from, &to])?;
+            info!("kept LV {}/{from} as {}", self.vg_name, self.lv_path(&to));
+        }
+        Ok(())
+    }
+
     /// Check if a logical volume exists
     /// An empty thin volume for a base image on its way in; its path. What
     /// an earlier attempt left is removed.

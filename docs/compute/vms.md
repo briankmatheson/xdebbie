@@ -63,9 +63,43 @@ because its wanted power state is still on. Use `xdctl vm stop`.
 xdctl vm rm web1
 ```
 
-Delete is a hard power-off (`virsh destroy`), then undefine and remove its
-disks and seed. The API answers 202 and the VM shows `Deleting` until it is
-gone. abe volumes attached to it are unplugged and kept.
+Delete is a hard power-off (`virsh destroy`), then undefine and remove all
+its disks: the root disk, the data disk and the seed. The API answers 202
+and the VM shows `Deleting` until it is gone. [Volumes](../storage/volumes.md)
+attached to it are unplugged and kept.
+
+### Keep the disks
+
+To delete the VM but keep its root and data disks:
+
+```bash
+xdctl vm rm web1 --keep-disks
+```
+
+The domain and the seed still go; the seed is made from the spec and holds
+nothing of the guest's. `xdctl` prints where the disks stay:
+
+| Storage | What is kept |
+|---|---|
+| `local`, pool | `NAME-kept-ID.qcow2`, `NAME-kept-ID-data.raw` |
+| `local`, LVM | `NAME-kept-ID-root`, `NAME-kept-ID-data` |
+| `abe` | the volumes, under their own ids; disconnected and released, not deleted |
+
+`NAME` is the VM's name and `ID` its id. Local disks are found by the VM's
+name, and making a VM reuses a disk it finds under its name, so a kept disk
+gets a new name: a new VM called `web1` gets new, blank disks and never
+boots the old one. The name is free again at once. Kept disks are yours:
+nothing deletes them. Remove them by hand on the host (`virsh vol-delete
+--pool xdebbie VOLUME`, `lvremove VG/LV`) or on abe.
+
+A repeated delete may ask to keep the disks, never to drop them: a later
+`xdctl vm rm web1` (or Cluster API's delete) leaves the wish alone. Asking
+to keep after a plain delete is too late for disks already gone.
+
+A VM that was never placed has no disks; it just goes. Every box must run
+an xdebbied that knows `--keep-disks`: a box with an older one is never
+asked (it would delete them), and the VM waits in `Deleting` with
+`message` saying to upgrade that box.
 
 ### Protected VMs
 
@@ -77,6 +111,8 @@ xdctl vm create db1 --image debian-13 --label xdebbie.io/protected=true
 xdctl vm rm db1 --force
 ```
 
+`--force` and `--keep-disks` go together: `xdctl vm rm db1 --force --keep-disks`.
+
 ## Phases
 
 ```text
@@ -84,7 +120,7 @@ Pending --place--> Provisioning --disk, seed, define, start--> Running <--> Stop
                         ^                                         |  ^
                         +------------- domain missing ------------+  |
                                                        Migrating ----+
-any --delete--> Deleting --destroy, undefine, remove disks--> (gone)
+any --delete--> Deleting --destroy, undefine, remove (or keep) disks--> (gone)
 ```
 
 | Phase | Meaning |
@@ -138,6 +174,8 @@ sudo virsh vncdisplay web1     # then a VNC viewer through an SSH tunnel
 - If it is `Running` with no address, then look at its console
   ([A VM never finishes booting](../reference/troubleshooting.md#a-vm-never-finishes-booting)).
 - If `rm` answers 409 *is protected*, then add `--force`.
+- If a VM deleted with `--keep-disks` stays `Deleting` with *cannot keep
+  disks yet: upgrade*, then upgrade xdebbied on that box.
 - If `create` answers 409 *a vm named ... already exists*, then pick
   another name, or wait until the old one is gone.
 

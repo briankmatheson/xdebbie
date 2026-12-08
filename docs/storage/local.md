@@ -23,6 +23,11 @@ directory at `/var/lib/libvirt/xdebbie` (mode 0711) that bootstrap makes:
 | `VM-data.raw` | the data disk, with `--data-disk-gib` |
 | `VM-seed.iso` | the cloud-init seed |
 
+Deleting a VM deletes its root disk, data disk and seed.
+[`xdctl vm rm --keep-disks`](../compute/vms.md#keep-the-disks) keeps the
+root and data disks, renamed `VM-kept-ID.qcow2` and `VM-kept-ID-data.raw`
+(`ID` is the VM's id), so a new VM with the same name never finds them.
+
 With `volume_group` and `thin_pool` set, disks are logical volumes in that
 group:
 
@@ -31,6 +36,7 @@ group:
 | `base-IMAGE` | a base image, made by `xdctl image import` |
 | `VM-root` | the root disk: a thin snapshot of `base-IMAGE`, extended to `--disk-gib` |
 | `VM-data` | the data disk, a thin LV |
+| `VM-kept-ID-root`, `VM-kept-ID-data` | disks kept by `xdctl vm rm --keep-disks` |
 
 The seed stays in the pool. A root disk is never smaller than its base. For
 images with `k8s` in the name, LVM root disks are at least 25 GiB, since
@@ -130,8 +136,10 @@ an abe base already sealed from that name
 
 `--data-disk-gib N` adds a second, blank disk: a raw volume in the pool, a
 thin LV with LVM, or an abe volume with `--storage abe`. It lives and dies
-with the VM. For a disk that outlives its VM, use a
-[volume](volumes.md).
+with the VM, like the root disk: a delete removes it, and a live migration
+removes the copy it leaves on the old host. Only
+[`--keep-disks`](../compute/vms.md#keep-the-disks) keeps it. For a disk
+that outlives its VM and moves between VMs, use a [volume](volumes.md).
 
 ## If it goes wrong
 

@@ -647,6 +647,11 @@ pub struct Vm {
     pub reboot_generation: u64,
     #[serde(default)]
     pub observed_reboot_generation: u64,
+    /// Set by `DELETE ?keep_disks=true`: the delete undefines the domain but
+    /// keeps the root and data disks under [`Vm::kept_name`]. Absent in
+    /// older records (and from older followers), which delete everything.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub keep_disks: bool,
     pub created: DateTime<Utc>,
     pub updated: DateTime<Utc>,
 }
@@ -698,6 +703,13 @@ impl Vm {
     /// see `system_name` and `domain_ref` (docs/compute.md, "VM names").
     pub fn domain_name(&self) -> String {
         self.spec.name.clone()
+    }
+    /// The name a kept disk takes in place of `domain_name` when the VM is
+    /// deleted with `keep_disks` (`NAME-kept-ID`). The disks are found by
+    /// name, so a new VM with the old name would boot the old disk; the
+    /// id makes the kept name unique and points back at the deleted VM.
+    pub fn kept_name(&self) -> String {
+        format!("{}-kept-{}", self.domain_name(), self.id)
     }
     /// How xdebbied finds the VM's libvirt domain: its UUID, which is the
     /// VM's id (`<uuid>` in the domain XML). Unlike the name, it never
@@ -1388,6 +1400,7 @@ mod name_tests {
             observed_reboot_generation: 0,
             mac: None,
             mac_problem: None,
+            keep_disks: false,
             created: Utc::now(),
             updated: Utc::now(),
         }

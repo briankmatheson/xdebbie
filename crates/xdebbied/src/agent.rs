@@ -635,20 +635,29 @@ impl<H: Hypervisor> Hypervisor for Dispatch<H> {
         }
     }
 
+    /// A delete that keeps the disks goes to its own route: an agent from
+    /// before `keep_disks` would read the VM without it and delete them.
+    /// It has no such route, so the delete waits until it is upgraded.
     async fn destroy(&self, host: &Host, vm: &Vm) -> Result<()> {
-        match self.target(host)? {
-            Target::Agent(a) => self
-                .call::<_, Empty>(
-                    &a,
-                    "destroy",
-                    &VmReq {
-                        host: host.clone(),
-                        vm: vm.clone(),
-                    },
-                )
-                .await
-                .map(drop),
-            Target::Local(h) => self.local.destroy(&h, vm).await,
+        let a = match self.target(host)? {
+            Target::Agent(a) => a,
+            Target::Local(h) => return self.local.destroy(&h, vm).await,
+        };
+        let op = if vm.keep_disks {
+            "destroy-keeping-disks"
+        } else {
+            "destroy"
+        };
+        let req = VmReq {
+            host: host.clone(),
+            vm: vm.clone(),
+        };
+        match self.call::<_, Empty>(&a, op, &req).await {
+            Err(e) if vm.keep_disks && format!("{e:#}").contains("404") => Err(anyhow::anyhow!(
+                "{} cannot keep disks yet: upgrade its xdebbied ({e:#})",
+                host.name
+            )),
+            r => r.map(drop),
         }
     }
 
@@ -892,6 +901,8 @@ pub fn router<H: Hypervisor>(api: AgentApi<H>) -> Router {
         .route("/agent/shutdown", post(shutdown::<H>))
         .route("/agent/reboot", post(reboot::<H>))
         .route("/agent/destroy", post(destroy::<H>))
+        // The same handler: the VM it gets says what to keep.
+        .route("/agent/destroy-keeping-disks", post(destroy::<H>))
         .route("/agent/addresses", post(addresses::<H>))
         .route("/agent/tap-owners", post(tap_owners::<H>))
         .route("/agent/migrate", post(migrate::<H>))
@@ -1297,7 +1308,14 @@ mod tests {
             bail!("no such domain")
         }
         async fn destroy(&self, h: &Host, v: &Vm) -> Result<()> {
-            self.log(h, "destroy");
+            self.log(
+                h,
+                if v.keep_disks {
+                    "destroy-keep"
+                } else {
+                    "destroy"
+                },
+            );
             self.doms.lock().unwrap().remove(&v.domain_name());
             Ok(())
         }
@@ -1538,6 +1556,68 @@ mod tests {
         assert!(calls.contains(&"migrate->box2@box1:qemu:///system".to_string()));
         // the leader's own driver saw nothing
         assert!(d.local.calls.lock().unwrap().is_empty());
+    }
+
+    /// A delete that keeps the disks reaches an agent that knows how; an
+    /// agent from before `keep_disks` (no such route) is never asked, since
+    /// it would delete them, and the error says to upgrade it.
+    #[tokio::test]
+    async fn a_delete_keeping_disks_needs_an_agent_that_can() {
+        let fake = Arc::new(Fake::default());
+        let cfg: Config = toml::from_str(
+            "state_file = 'unused'\n[[hosts]]\nname = 'box1'\nuri = 'qemu:///system'\nstorage_pool = 'p'\nbridge = 'b'",
+        )
+        .unwrap();
+        let api = AgentApi {
+            hv: fake.clone(),
+            cfg: Arc::new(cfg),
+            fence: None,
+        };
+        let full = router(api.clone());
+        let old = Router::new()
+            .route("/agent/destroy", post(destroy::<Fake>))
+            .with_state(api);
+        let d = Dispatch {
+            local: Arc::new(Fake::default()),
+            cfg: Arc::new(toml::from_str("state_file = 'unused'").unwrap()),
+            http: reqwest::Client::new(),
+            tokens: None,
+            me: "http://leader:23443".into(),
+            link: None,
+            fence: None,
+        };
+        let mut v = vm("w1");
+        v.keep_disks = true;
+        let h = host(
+            "box1",
+            "qemu+tls://192.0.2.1/system",
+            Some(&serve(old).await),
+        );
+        let e = d.destroy(&h, &v).await.unwrap_err().to_string();
+        assert!(e.contains("box1 cannot keep disks yet: upgrade"), "{e}");
+        assert!(
+            fake.calls.lock().unwrap().is_empty(),
+            "the old agent deleted nothing"
+        );
+        let h = host(
+            "box1",
+            "qemu+tls://192.0.2.1/system",
+            Some(&serve(full).await),
+        );
+        d.destroy(&h, &v).await.unwrap();
+        assert_eq!(
+            fake.calls.lock().unwrap().as_slice(),
+            ["destroy-keep@box1:qemu:///system"]
+        );
+    }
+
+    /// Serve an agent router on a loopback port; its URL.
+    async fn serve(r: Router) -> String {
+        let app = Router::new().nest("/v1", r);
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move { axum::serve(listener, app).await.unwrap() });
+        url
     }
 
     /// A host whose agent is this box, or that has none, is driven locally.

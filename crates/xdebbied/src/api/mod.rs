@@ -1308,6 +1308,7 @@ async fn put_vm(
                 observed_reboot_generation: 0,
                 mac: Some(mac),
                 mac_problem: None,
+                keep_disks: false,
                 created: now,
                 updated: now,
             };
@@ -1345,8 +1346,14 @@ async fn mutate(a: &App, id: Uuid, f: impl FnOnce(&mut Vm) -> R<()>) -> R<(Statu
 struct DeleteQ {
     #[serde(default)]
     force: bool,
+    /// Keep the VM's root and data disks; only the domain and seed go.
+    #[serde(default)]
+    keep_disks: bool,
 }
 
+/// `DELETE /v1/vms/{id}`: mark the VM for the reconciler to tear down.
+/// A repeat may turn `keep_disks` on, never off: keeping is the safe
+/// side, and capx replays plain deletes of VMs someone asked to keep.
 async fn delete_vm(
     State(a): State<App>,
     Path(id): Path<Uuid>,
@@ -1361,10 +1368,31 @@ async fn delete_vm(
         }
         v.phase = VmPhase::Deleting;
         v.power = PowerIntent::Off;
+        v.keep_disks |= q.keep_disks;
+        if v.keep_disks {
+            v.message = Some(kept_disks_note(v));
+        }
         Ok(())
     })
     .await
 }
+
+/// Where a VM deleted with `keep_disks` leaves its disks, for the reply.
+/// abe volumes keep their ids; local disks are renamed (`Vm::kept_name`).
+fn kept_disks_note(v: &Vm) -> String {
+    let Some(host) = v.host.as_deref() else {
+        return "never placed: it has no disks to keep".into();
+    };
+    if v.spec.storage == Storage::Abe {
+        let ids: Vec<&str> = v.disks.iter().map(|d| d.id.as_str()).collect();
+        return format!("keeping its abe volumes {}", ids.join(", "));
+    }
+    format!(
+        "keeping its disks on {host} under the name {}",
+        v.kept_name()
+    )
+}
+
 async fn start(State(a): State<App>, Path(id): Path<Uuid>) -> R<(StatusCode, Json<Vm>)> {
     mutate(&a, id, |v| {
         if v.phase == VmPhase::Deleting {
@@ -3156,5 +3184,62 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(st.nodes[0].state, "stale");
+    }
+
+    /// `DELETE ?keep_disks=true` records the wish on the VM, combines with
+    /// `force` for a protected VM, says where the disks stay, and a plain
+    /// repeat (capx replays deletes) never turns it off again.
+    #[tokio::test]
+    async fn a_delete_can_keep_the_disks() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = Store::open(dir.path().join("s.json")).unwrap();
+        let url = spawn(
+            Leadership::standalone("box", "http://box:23443"),
+            store.clone(),
+        )
+        .await;
+        let id = Uuid::new_v4();
+        let del = |q: &'static str| {
+            let url = format!("{url}/v1/vms/{id}{q}");
+            async move {
+                let r = reqwest::Client::new()
+                    .delete(url)
+                    .bearer_auth("secret")
+                    .send()
+                    .await
+                    .unwrap();
+                (r.status(), r.json::<serde_json::Value>().await.unwrap())
+            }
+        };
+        let spec = serde_json::json!({"name": "db1", "vcpus": 1, "memoryMib": 512, "diskGib": 8,
+            "image": "debian-13", "labels": {PROTECTED_LABEL: "true"}});
+        let r = reqwest::Client::new()
+            .put(format!("{url}/v1/vms/{id}"))
+            .bearer_auth("secret")
+            .json(&spec)
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(r.status(), StatusCode::CREATED);
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert!(v.get("keepDisks").is_none(), "absent unless set: {v}");
+        store
+            .update(|s| s.vms.get_mut(&id).unwrap().host = Some("a".into()))
+            .await
+            .unwrap();
+
+        let (st, _) = del("?keep_disks=true").await;
+        assert_eq!(st, StatusCode::CONFLICT, "protected still needs force");
+        let (st, v) = del("?force=true&keep_disks=true").await;
+        assert_eq!(st, StatusCode::ACCEPTED);
+        assert_eq!(
+            (v["phase"].as_str(), v["keepDisks"].as_bool()),
+            (Some("Deleting"), Some(true))
+        );
+        let note = format!("keeping its disks on a under the name db1-kept-{id}");
+        assert_eq!(v["message"].as_str(), Some(note.as_str()));
+        let (_, v) = del("?force=true").await;
+        assert_eq!(v["keepDisks"], true, "a plain repeat keeps it on");
+        assert!(store.read().await.vms[&id].keep_disks);
     }
 }
