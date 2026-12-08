@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.35.0] - 2026-12-08
+
 ### Added
 - `xdctl vm rm --keep-disks` (`DELETE /v1/vms/ID?keep_disks=true`) deletes
   a VM but keeps its root and data disks, renamed `NAME-kept-ID` so a new
