@@ -1146,10 +1146,7 @@ async fn list_vms(State(a): State<App>, Query(q): Query<Sel>) -> R<Json<Vec<Vm>>
             .collect::<R<_>>()?,
     };
     Ok(Json(
-        a.store
-            .read()
-            .await
-            .vms
+        with_macs(a.store.read().await.vms)
             .into_values()
             .filter(|v| {
                 want.iter()
@@ -1160,13 +1157,22 @@ async fn list_vms(State(a): State<App>, Query(q): Query<Sel>) -> R<Json<Vec<Vm>>
 }
 
 async fn get_vm(State(a): State<App>, Path(id): Path<Uuid>) -> R<Json<Vm>> {
-    a.store
-        .read()
-        .await
-        .vms
+    with_macs(a.store.read().await.vms)
         .remove(&id)
         .map(Json)
         .ok_or_else(|| nf("vm"))
+}
+
+/// VM records as the API shows them: every one with its MAC spelled out
+/// (records from before MACs were stored derive theirs), and `macProblem`
+/// on any whose MAC another record shares or that sits in the box space.
+fn with_macs(mut vms: BTreeMap<Uuid, Vm>) -> BTreeMap<Uuid, Vm> {
+    let mut problems = xdebbie_core::mac::problems(vms.values());
+    for v in vms.values_mut() {
+        v.mac = Some(v.mac());
+        v.mac_problem = problems.remove(&v.id);
+    }
+    vms
 }
 
 fn validate(s: &VmSpec) -> R<()> {
@@ -1277,6 +1283,7 @@ async fn put_vm(
                 }
                 None => None,
             };
+            let mac = assign_mac(s, &id)?;
             let addresses = ip
                 .map(|ip| {
                     vec![Address {
@@ -1299,6 +1306,8 @@ async fn put_vm(
                 migrate_to: None,
                 reboot_generation: 0,
                 observed_reboot_generation: 0,
+                mac: Some(mac),
+                mac_problem: None,
                 created: now,
                 updated: now,
             };
@@ -1306,6 +1315,19 @@ async fn put_vm(
             Ok((StatusCode::CREATED, Json(vm)))
         })
         .await?
+}
+
+/// The new VM's MAC, picked under the store's write lock together with
+/// its overlay address, so two creates can never take the same one. The
+/// id is the client's choice: a clash moves the MAC on rather than
+/// refusing the create, which capx would retry with the same id forever.
+fn assign_mac(s: &crate::store::State, id: &Uuid) -> R<String> {
+    let taken = xdebbie_core::mac::taken(s.vms.values());
+    let mac = xdebbie_core::mac::assign(id, &taken).ok_or_else(|| conflict("no free MAC"))?;
+    if mac != xdebbie_core::mac::derived(id) {
+        tracing::info!(%id, mac = %xdebbie_core::mac::format(&mac), "vm: derived MAC taken, assigned another");
+    }
+    Ok(xdebbie_core::mac::format(&mac))
 }
 
 async fn mutate(a: &App, id: Uuid, f: impl FnOnce(&mut Vm) -> R<()>) -> R<(StatusCode, Json<Vm>)> {
@@ -1995,6 +2017,81 @@ mod tests {
             drop(dir);
         });
         url
+    }
+
+    /// PUT a small VM; the record the leader answers with.
+    async fn put_small_vm(url: &str, id: &str, name: &str) -> Vm {
+        let r = reqwest::Client::new()
+            .put(format!("{url}/v1/vms/{id}"))
+            .bearer_auth("secret")
+            .json(&serde_json::json!({
+                "name": name, "vcpus": 1, "memoryMib": 512, "diskGib": 1, "image": "debian-13"
+            }))
+            .send()
+            .await
+            .unwrap();
+        assert!(r.status().is_success(), "{}", r.status());
+        r.json().await.unwrap()
+    }
+
+    /// Ids that share their first three bytes, or start in the boxes' MAC
+    /// space, still get unique MACs outside it; the create never fails.
+    #[tokio::test]
+    async fn every_new_vm_gets_a_mac_no_other_record_has() {
+        let store = Store::in_memory(Default::default());
+        let url = spawn(Leadership::standalone("box", "http://box:23443"), store).await;
+        let a = put_small_vm(&url, "6ba7b810-9dad-11d1-80b4-00c04fd430c8", "a").await;
+        let b = put_small_vm(&url, "6ba7b8ff-0000-4000-8000-000000000000", "b").await;
+        let c = put_small_vm(&url, "23010500-0000-4000-8000-000000000000", "c").await;
+        assert_eq!(a.mac.as_deref(), Some("52:54:00:6b:a7:b8"));
+        assert_ne!(b.mac(), a.mac());
+        assert!(
+            !xdebbie_core::mac::in_box_space(&c.mac_bytes()),
+            "{}",
+            c.mac()
+        );
+        let again = put_small_vm(&url, "6ba7b8ff-0000-4000-8000-000000000000", "b").await;
+        assert_eq!(again.mac, b.mac, "an idempotent PUT keeps the MAC");
+    }
+
+    /// Two old records (no stored MAC) whose ids derive the same MAC: the
+    /// API spells both MACs out and marks both with `macProblem`.
+    #[tokio::test]
+    async fn records_sharing_a_mac_are_shown_with_a_problem() {
+        let mut st = crate::store::State::default();
+        for (id, name) in [
+            ("6ba7b810-9dad-11d1-80b4-00c04fd430c8", "a"),
+            ("6ba7b8ff-0000-4000-8000-000000000000", "b"),
+        ] {
+            let v = old_record(id, name);
+            st.vms.insert(v.id, v);
+        }
+        let url = spawn(
+            Leadership::standalone("box", "http://box:23443"),
+            Store::in_memory(st),
+        )
+        .await;
+        let r = reqwest::Client::new()
+            .get(format!("{url}/v1/vms/6ba7b810-9dad-11d1-80b4-00c04fd430c8"))
+            .bearer_auth("secret")
+            .send()
+            .await
+            .unwrap();
+        let v: serde_json::Value = r.json().await.unwrap();
+        assert_eq!(v["mac"], "52:54:00:6b:a7:b8");
+        assert!(
+            v["macProblem"].as_str().unwrap().contains("shared with b"),
+            "{v}"
+        );
+    }
+
+    fn old_record(id: &str, name: &str) -> Vm {
+        serde_json::from_value(serde_json::json!({
+            "id": id, "phase": "Running", "power": "On",
+            "created": "2026-12-01T00:00:00Z", "updated": "2026-12-01T00:00:00Z",
+            "spec": {"name": name, "vcpus": 1, "memoryMib": 512, "diskGib": 1, "image": "debian-13"}
+        }))
+        .unwrap()
     }
 
     /// `/v1/qos` merges every host's abe `/qos`; a host whose abe does not

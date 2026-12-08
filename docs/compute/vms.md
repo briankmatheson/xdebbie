@@ -106,7 +106,9 @@ re-created from its spec.
   (`PUT /v1/vms/{id}`; `xdctl` makes one). It is also the libvirt domain
   UUID, the cloud-init `instance-id`, and the Cluster API providerID
   (`xdebbie://ID`). The libvirt domain is named after the VM. The MAC is
-  `52:54:00:` plus the id's first three bytes.
+  unique and stored on the record: usually `52:54:00:` plus the id's first
+  three bytes, another free one if that is taken
+  ([VM MACs](../network/addresses-and-dhcp.md#vm-macs)).
 - **The domain.** x86_64, q35, `host-passthrough` CPU, virtio disks, NIC
   and RNG, a QEMU guest agent channel, a serial console, and a virtio video
   device with VNC on the host's `127.0.0.1`. Marked autostart. Its NIC MTU

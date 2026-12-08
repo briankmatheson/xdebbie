@@ -7,6 +7,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- VM MACs are unique. The leader assigns each new VM a MAC under the same
+  lock as its address and stores it on the record: `52:54:00:` plus the
+  id's first three bytes when free, otherwise the next free one on a fixed
+  walk, never in the boxes' `52:54:00:23`/`:24` space. A clash no longer
+  gives two VMs one MAC, and the create still succeeds. Existing VMs keep
+  the MAC derived from their id. Two records sharing a MAC are logged as
+  an error and shown as `macProblem` in `GET /v1/vms`. Upgrade every box:
+  an older one derives MACs from the id.
+
 ## [0.34.1] - 2026-12-07
 
 ### Fixed

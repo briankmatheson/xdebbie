@@ -443,6 +443,8 @@ mod tests {
             migrate_to: None,
             reboot_generation: 0,
             observed_reboot_generation: 0,
+            mac: None,
+            mac_problem: None,
             created: Utc::now(),
             updated: Utc::now(),
         }
