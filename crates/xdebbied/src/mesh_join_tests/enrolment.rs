@@ -301,7 +301,7 @@ async fn unknown_names_and_member_boxes_cannot_decide() {
         .await
         .unwrap_err()
         .to_string();
-    assert!(err.contains("does not hold the cluster CA key"), "{err}");
+    assert!(err.contains("this box cannot sign"), "{err}");
 }
 
 #[tokio::test]

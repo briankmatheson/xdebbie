@@ -41,6 +41,56 @@ There is no revocation: an approved box's certificate stays valid until it
 expires. Without the CA key (or a backup of it), no box can join and no
 certificate can be renewed ([Backups](../storage/backups.md)).
 
+### The CA key in OpenBao
+
+The key does not have to stay on the first box. With `[ca_openbao]` in
+`xdebbied.toml` (0.36 and later), a box signs through OpenBao's Transit
+engine instead: the key is imported there once, not exportable, and the
+box only ever receives signatures. xdebbied still builds each certificate
+itself, so certificates look exactly the same, and it checks every
+signature against the CA certificate before using it.
+
+```toml
+[ca_openbao]
+url = "https://OPENBAO_ADDRESS:8200"
+tls_ca_file = "/etc/xdebbie/openbao-ca.pem"   # if OpenBao's cert is not in the system roots
+# key = "xdebbie-ca"            transit key name (default)
+# mount = "transit"             transit mount (default)
+# role_id_file = "/etc/xdebbie/openbao-role-id"
+# secret_id_file = "/etc/xdebbie/openbao-secret-id"   root:root 0600
+```
+
+Each box logs in with its own AppRole, whose policy allows `update` on
+`transit/sign/xdebbie-ca` and nothing else. Every box configured this way
+can sign, so the first box stops being special for approvals and
+renewals; OpenBao's audit log records each signature. On the OpenBao side:
+
+```bash
+bao secrets enable transit
+# the key as base64 PKCS#8 DER on stdin, never in argv or a file:
+openssl pkcs8 -topk8 -nocrypt -outform DER -in /etc/xdebbie/api-ca-key.pem | base64 -w0 |
+  bao transit import transit/keys/xdebbie-ca @/dev/stdin type=ecdsa-p256 exportable=false allow_plaintext_backup=false
+bao policy write xdebbie-ca-sign - <<'POLICY'
+path "transit/sign/xdebbie-ca" { capabilities = ["update"] }
+path "transit/sign/xdebbie-ca/sha2-256" { capabilities = ["update"] }
+POLICY
+bao auth enable approle
+bao write auth/approle/role/xdebbie-ca-BOX token_policies=xdebbie-ca-sign token_ttl=10m token_max_ttl=30m
+```
+
+Then, once an approval through OpenBao has worked, move
+`api-ca-key.pem` to an offline backup and delete it from the box. Keep
+that copy: if OpenBao is lost, putting it back on one box (and removing
+`[ca_openbao]` there) restores signing.
+
+What it costs: signing needs OpenBao up and unsealed, so joins and
+renewals wait while it is not (box certificates last two years; xdj
+certificates an hour, so laptops lose API access, not their WireGuard
+link). And a box's AppRole secret can sign anything with the CA, the way
+the cluster token on every box already opens most of the API. Enrolment
+requests are still kept on the box that received them: approve on the box
+the joiner asked (its `ca_url`).
+
 ## What each credential opens
 
 | Credential | Opens |

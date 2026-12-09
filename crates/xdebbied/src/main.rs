@@ -39,7 +39,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use anyhow::Context;
 use clap::{Parser, Subcommand};
-use tracing::info;
+use tracing::{info, warn};
 
 #[derive(Parser)]
 #[command(version, about = "XDebbie VM orchestrator daemon")]
@@ -588,10 +588,17 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
     };
 
     // Enrolment queue; this box signs only if it holds the CA key.
-    let signer = bootstrap::api_tls::CaSigner::load(&cfg.ca_file, &cfg.ca_key)
-        .context("loading cluster CA")
-        .unwrap_or_else(|e| fatal_config(e));
+    let signer =
+        bootstrap::api_tls::CaSigner::load(&cfg.ca_file, &cfg.ca_key, cfg.ca_openbao.as_ref())
+            .context("loading cluster CA")
+            .unwrap_or_else(|e| fatal_config(e));
+    if cfg.ca_openbao.is_some() && cfg.ca_key.exists() {
+        warn!(ca_key = %cfg.ca_key.display(), "the cluster CA key is in OpenBao but its file is still on this box: once signing works, move the file to the offline backup and delete it here");
+    }
     match (&signer, &cfg.ca_url) {
+        (Some(s), _) if s.backend() == "openbao" => {
+            info!("the cluster CA key is in OpenBao: `xdctl approve` is decided here")
+        }
         (Some(_), _) => {
             info!(ca_key = %cfg.ca_key.display(), "this box holds the cluster CA: `xdctl approve` is decided here")
         }

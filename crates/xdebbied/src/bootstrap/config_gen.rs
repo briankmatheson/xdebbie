@@ -162,6 +162,7 @@ pub fn template_for(
         blocks: vec![
             header_block(),
             identity_block(advertise_host, join),
+            ca_openbao_block(),
             cluster_block(),
             storage_block(),
             tools_block(),
@@ -278,6 +279,40 @@ fn identity_block(advertise_host: &str, join: Option<&str>) -> Block {
     });
     Block {
         lines,
+        ..Block::default()
+    }
+}
+
+fn ca_openbao_block() -> Block {
+    Block {
+        table: "ca_openbao".into(),
+        commented: true,
+        intro: comments(
+            "Sign with the cluster CA key held in OpenBao's Transit engine\n\
+             instead of ca_key; any box set up this way can approve joins and\n\
+             renew certificates (docs/compute/security.md).",
+        ),
+        lines: vec![
+            live(
+                "url",
+                s("https://OPENBAO_ADDRESS:8200"),
+                "https; http only to loopback",
+            ),
+            live(
+                "tls_ca_file",
+                s("/etc/xdebbie/openbao-ca.pem"),
+                "if not in the system roots",
+            ),
+            live("mount", s("transit"), ""),
+            live("key", s("xdebbie-ca"), ""),
+            live("approle_mount", s("approle"), ""),
+            live("role_id_file", s("/etc/xdebbie/openbao-role-id"), ""),
+            live(
+                "secret_id_file",
+                s("/etc/xdebbie/openbao-secret-id"),
+                "root:root 0600",
+            ),
+        ],
         ..Block::default()
     }
 }
@@ -1912,6 +1947,7 @@ cpu_overcommit = 4.0
     fn every_key_the_daemon_reads_is_in_the_template() {
         let structs: &[(&str, &str, &str)] = &[
             (include_str!("../config.rs"), "Config", ""),
+            (include_str!("ca_openbao.rs"), "OpenBaoCa", "ca_openbao"),
             (include_str!("../dhcp/model.rs"), "NetworkConfig", "network"),
             (include_str!("../mesh/model.rs"), "MeshConfig", "mesh"),
             (

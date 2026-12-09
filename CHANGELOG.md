@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `[ca_openbao]`: the cluster CA key can live in OpenBao's Transit engine,
+  imported once and not exportable, instead of `/etc/xdebbie/api-ca-key.pem`
+  on the first box. Each box logs in with its own sign-only AppRole and
+  signs approvals and renewals through it; certificates are built here as
+  before, and every signature is checked against the CA certificate before
+  use. Plain http is refused except to loopback.
+
 ## [0.35.0] - 2026-12-08
 
 ### Added

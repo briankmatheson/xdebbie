@@ -7,6 +7,7 @@
 
 pub mod addr;
 pub mod api_tls;
+pub mod ca_openbao;
 pub mod config_gen;
 pub mod deps;
 pub mod discover;

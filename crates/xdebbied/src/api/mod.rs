@@ -2654,7 +2654,7 @@ mod tests {
     async fn enrolment_over_mtls_ends_with_the_cluster_token() {
         let dir = tempfile::tempdir().unwrap();
         let paths = crate::bootstrap::api_tls::generate_localhost(dir.path());
-        let signer = crate::bootstrap::api_tls::CaSigner::load(&paths.ca_cert, &paths.ca_key)
+        let signer = crate::bootstrap::api_tls::CaSigner::load(&paths.ca_cert, &paths.ca_key, None)
             .unwrap()
             .unwrap();
         let ca_pem = signer.ca_pem().to_string();

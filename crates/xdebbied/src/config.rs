@@ -77,6 +77,11 @@ pub struct Config {
     /// Enrolment calls that land here are forwarded there.
     #[serde(default)]
     pub ca_url: Option<String>,
+    /// `[ca_openbao]`: sign with the cluster CA key held in OpenBao's
+    /// Transit engine instead of `ca_key` (docs/security/ca-openbao.md).
+    /// Every box configured with it can approve enrolments.
+    #[serde(default)]
+    pub ca_openbao: Option<crate::bootstrap::ca_openbao::OpenBaoCa>,
     #[serde(default)]
     pub policy: PlacementPolicy,
     #[serde(default = "d_interval")]
