@@ -65,6 +65,26 @@ ca_url = "https://box0.example.org:23443"
 # role_id_file = "/etc/xdebbie/openbao-role-id"
 # secret_id_file = "/etc/xdebbie/openbao-secret-id"  # root:root 0600
 
+# The front door: one LAN address any box can hold, for the router's
+# port forward and laptops (docs/network/frontdoor.md). keepalived
+# (VRRP) elects the holder; xdebbied puts the address on a link with
+# the VRRP MAC 00:00:5e:00:01:VRID, leased by DHCP or fixed. The
+# same table on every box, but for interface.
+# [frontdoor]
+# interface = "eno1"                # the LAN NIC
+# vrid = 23                         # 1-255, unique on the LAN
+# address = "dhcp"                  # or a fixed "A.B.C.D/NN"
+# hostname = "aviary"               # DHCP option 12
+# fqdn = "aviary.example.org"       # option 81
+# priority = 100
+# advert_secs = 1
+# unicast_peers = []                # other boxes on the LAN; [] = multicast
+# keepalived_conf = "/etc/keepalived/keepalived.conf"  # written by xdebbied
+# notify_script = "/etc/xdebbie/frontdoor-notify"
+# check_script = "/etc/xdebbie/frontdoor-check"
+# state_file = "/run/xdebbie/frontdoor.state"
+# alive_file = "/run/xdebbie/frontdoor.alive"
+
 # --- Cluster --------------------------------------------------------
 # Discovery and leader election (docs/network/discovery.md and
 # docs/compute/leader.md). Off: this box leads alone and decides only

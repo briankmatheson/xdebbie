@@ -196,6 +196,7 @@ mod tests {
             is_leader: true,
             sequence: 7,
             term: None,
+            frontdoor: None,
         }
     }
 

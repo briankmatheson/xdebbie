@@ -87,6 +87,8 @@ pub struct App {
     /// `/v1/fenced`: volumes boxes back off from or gave up on; `None`
     /// in tests.
     pub fenced: Option<crate::fenced::FencedApi>,
+    /// `/v1/frontdoor`: who holds the LAN front door; `None` in tests.
+    pub frontdoor: Option<Arc<crate::frontdoor::Shared>>,
 }
 
 /// A ledger entry that is taken back when dropped, however the create
@@ -232,6 +234,11 @@ pub fn router(app: App) -> Router {
         // of, gathered here; never forwarded.
         .merge(match &app.fenced {
             Some(f) => crate::fenced::router(f.clone()),
+            None => Router::new(),
+        })
+        // The front door (frontdoor/mod.rs): this box's view; never forwarded.
+        .merge(match &app.frontdoor {
+            Some(d) => crate::frontdoor::router(d.clone()),
             None => Router::new(),
         })
         .layer(middleware::from_fn_with_state(
@@ -2037,6 +2044,7 @@ mod tests {
             settings: None,
             client_config: None,
             fenced: None,
+            frontdoor: None,
         };
         let l = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let url = format!("http://{}", l.local_addr().unwrap());
@@ -2687,6 +2695,7 @@ mod tests {
             settings: None,
             client_config: None,
             fenced: None,
+            frontdoor: None,
         };
         let roots = crate::tls::client_roots(&paths.ca_cert, &dir.path().join("nonexistent"));
         let sc = crate::tls::server_config(&paths.server_cert, &paths.server_key, roots).unwrap();

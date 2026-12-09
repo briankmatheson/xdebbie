@@ -329,6 +329,7 @@ pub(crate) mod tests {
             is_leader,
             sequence: 2,
             term: None,
+            frontdoor: None,
         }
     }
 

@@ -78,10 +78,14 @@ pub struct Config {
     #[serde(default)]
     pub ca_url: Option<String>,
     /// `[ca_openbao]`: sign with the cluster CA key held in OpenBao's
-    /// Transit engine instead of `ca_key` (docs/security/ca-openbao.md).
+    /// Transit engine instead of `ca_key` (docs/compute/security.md).
     /// Every box configured with it can approve enrolments.
     #[serde(default)]
     pub ca_openbao: Option<crate::bootstrap::ca_openbao::OpenBaoCa>,
+    /// `[frontdoor]`: one LAN address any box can hold, elected by VRRP
+    /// (docs/network/frontdoor.md). Absent: no front door.
+    #[serde(default)]
+    pub frontdoor: Option<crate::frontdoor::FrontdoorConfig>,
     #[serde(default)]
     pub policy: PlacementPolicy,
     #[serde(default = "d_interval")]

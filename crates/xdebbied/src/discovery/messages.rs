@@ -31,6 +31,10 @@ pub enum DiscoveryMessage {
         /// from followers).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         term: Option<xdebbie_core::Term>,
+        /// Sent only by the box holding the front door (0.36 and later;
+        /// frontdoor/mod.rs).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        frontdoor: Option<crate::frontdoor::Advert>,
     },
     /// Propose self as leader
     ElectionPropose {
