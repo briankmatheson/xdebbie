@@ -110,6 +110,9 @@ pub struct DiscoveryConfig {
     pub term_file: Option<std::path::PathBuf>,
     /// The mesh, kept current by [`super::mesh::run`].
     pub mesh: super::mesh::Shared,
+    /// The front door: our heartbeats say when this box holds it, and
+    /// others' heartbeats tell it who does (frontdoor/mod.rs).
+    pub frontdoor: Option<Arc<crate::frontdoor::Shared>>,
 }
 
 impl Default for DiscoveryConfig {
@@ -129,6 +132,7 @@ impl Default for DiscoveryConfig {
             accept_unsigned: false,
             term_file: None,
             mesh: Default::default(),
+            frontdoor: None,
         }
     }
 }
@@ -398,12 +402,14 @@ impl DiscoveryEngine {
         let term = election.term().filter(|_| is_leader).cloned();
         drop(election);
 
+        let frontdoor = self.config.frontdoor.as_ref().and_then(|d| d.advert());
         let msg = DiscoveryMessage::Heartbeat {
             node_id: self.node_id,
             score,
             is_leader,
             sequence,
             term,
+            frontdoor,
         };
 
         self.send(&msg).await?;
@@ -499,7 +505,11 @@ impl DiscoveryEngine {
                 is_leader,
                 sequence,
                 term,
+                frontdoor,
             } => {
+                if let (Some(ad), Some(d)) = (frontdoor, &self.config.frontdoor) {
+                    d.saw(ad, crate::frontdoor::now_unix());
+                }
                 let mut peers = self.peers.write().await;
                 if let Some(peer) = peers.get_mut(&node_id) {
                     peer.update_heartbeat(score, is_leader, sequence);

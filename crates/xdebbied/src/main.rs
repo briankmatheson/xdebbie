@@ -15,6 +15,7 @@ mod discovery;
 mod election;
 mod enroll;
 mod fenced;
+mod frontdoor;
 mod images;
 mod keyed_lock;
 mod leader;
@@ -429,8 +430,21 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         cfg.http_client(std::time::Duration::from_secs(5)),
         api_url.clone(),
     ));
+    // The front door (frontdoor/mod.rs): keepalived elects the box that
+    // holds the LAN address; heartbeats tell every box which one does.
+    let door = frontdoor::Shared::new(cfg.mesh_config().box_id, cfg.frontdoor.is_some());
+    if let Some(fd) = cfg.frontdoor.clone() {
+        let ops: Arc<dyn frontdoor::ops::DoorOps> = Arc::new(frontdoor::ops::RealOps);
+        match frontdoor::Manager::new(fd, ops, door.clone(), cfg.state_dir()) {
+            Ok(m) => {
+                tokio::spawn(m.run());
+            }
+            Err(e) => fatal_config(e),
+        }
+    }
     let discovery_cfg = discovery::DiscoveryConfig {
         mesh: mesh_view,
+        frontdoor: Some(door.clone()),
         enable_discovery: cfg.enable_discovery,
         multicast_addr: cfg.multicast_addr.clone(),
         api_url: api_url.clone(),
@@ -666,6 +680,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         settings: Some(settings),
         client_config: Some(Arc::new(client_config::ClientConfigCtl::new(&cfg))),
         fenced: Some(fenced_api),
+        frontdoor: Some(door.clone()),
     });
     serve(&cfg, listen, app).await
 }

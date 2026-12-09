@@ -163,6 +163,7 @@ pub fn template_for(
             header_block(),
             identity_block(advertise_host, join),
             ca_openbao_block(),
+            frontdoor_block(),
             cluster_block(),
             storage_block(),
             tools_block(),
@@ -312,6 +313,44 @@ fn ca_openbao_block() -> Block {
                 s("/etc/xdebbie/openbao-secret-id"),
                 "root:root 0600",
             ),
+        ],
+        ..Block::default()
+    }
+}
+
+fn frontdoor_block() -> Block {
+    Block {
+        table: "frontdoor".into(),
+        commented: true,
+        intro: comments(
+            "The front door: one LAN address any box can hold, for the router's\n\
+             port forward and laptops (docs/network/frontdoor.md). keepalived\n\
+             (VRRP) elects the holder; xdebbied puts the address on a link with\n\
+             the VRRP MAC 00:00:5e:00:01:VRID, leased by DHCP or fixed. The\n\
+             same table on every box, but for interface.",
+        ),
+        lines: vec![
+            live("interface", s("eno1"), "the LAN NIC"),
+            live("vrid", "23", "1-255, unique on the LAN"),
+            live("address", s("dhcp"), "or a fixed \"A.B.C.D/NN\""),
+            live("hostname", s("aviary"), "DHCP option 12"),
+            live("fqdn", s("aviary.example.org"), "option 81"),
+            live("priority", "100", ""),
+            live("advert_secs", "1", ""),
+            live(
+                "unicast_peers",
+                "[]",
+                "other boxes on the LAN; [] = multicast",
+            ),
+            live(
+                "keepalived_conf",
+                s("/etc/keepalived/keepalived.conf"),
+                "written by xdebbied",
+            ),
+            live("notify_script", s("/etc/xdebbie/frontdoor-notify"), ""),
+            live("check_script", s("/etc/xdebbie/frontdoor-check"), ""),
+            live("state_file", s("/run/xdebbie/frontdoor.state"), ""),
+            live("alive_file", s("/run/xdebbie/frontdoor.alive"), ""),
         ],
         ..Block::default()
     }
@@ -1948,6 +1987,11 @@ cpu_overcommit = 4.0
         let structs: &[(&str, &str, &str)] = &[
             (include_str!("../config.rs"), "Config", ""),
             (include_str!("ca_openbao.rs"), "OpenBaoCa", "ca_openbao"),
+            (
+                include_str!("../frontdoor/mod.rs"),
+                "FrontdoorConfig",
+                "frontdoor",
+            ),
             (include_str!("../dhcp/model.rs"), "NetworkConfig", "network"),
             (include_str!("../mesh/model.rs"), "MeshConfig", "mesh"),
             (

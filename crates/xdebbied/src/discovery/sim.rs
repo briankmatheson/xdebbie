@@ -196,6 +196,7 @@ impl Lan {
             accept_unsigned: spec.accept_unsigned,
             term_file: None,
             mesh: mesh.clone(),
+            frontdoor: None,
         };
         let engine = Arc::new(DiscoveryEngine::with_parts(
             config,

@@ -279,6 +279,7 @@ impl Cluster {
             settings: None,
             client_config: None,
             fenced: None,
+            frontdoor: None,
         };
         let api = crate::api::router(app);
         self.net.lock().unwrap().endpoints[idx] = Some(Endpoint {

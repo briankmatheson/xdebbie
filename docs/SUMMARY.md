@@ -11,6 +11,7 @@
   - [The mesh: underlay, overlay, bridge](network/mesh.md)
   - [Addresses and DHCP](network/addresses-and-dhcp.md)
   - [Clients and the hub](network/clients.md)
+  - [The front door](network/frontdoor.md)
   - [Routes and firewall](network/routes-and-firewall.md)
   - [Discovery](network/discovery.md)
   - [DNS on every box](network/dns.md)

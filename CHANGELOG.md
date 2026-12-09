@@ -14,6 +14,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   signs approvals and renewals through it; certificates are built here as
   before, and every signature is checked against the CA certificate before
   use. Plain http is refused except to loopback.
+- `[frontdoor]`: one LAN address any box can hold, for the router's port
+  forward and laptops. keepalived (VRRP) elects the holder; xdebbied writes
+  keepalived's configuration, puts the address (fixed, or leased by DHCP as
+  `aviary` on the VRRP MAC) on a link with the VRRP virtual MAC, sends
+  gratuitous ARP, and says in its heartbeat that it holds the door.
+  `GET /v1/frontdoor` shows who does (docs/network/frontdoor.md).
 
 ## [0.35.0] - 2026-12-08
 
