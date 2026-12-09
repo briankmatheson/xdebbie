@@ -8,6 +8,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [Unreleased]
 
 ### Added
+- zoneleader-follow points the box's own resolver at the follower when it
+  starts (`zoneleader resolver on`): a systemd-resolved drop-in for the
+  zones, or the follower's address on NetworkManager's default-route
+  connection. Before, a box asked the LAN's resolver, which could answer
+  mesh names with a public address. `ZONELEADER_RESOLVER=off` skips it;
+  removing the package undoes it (docs/network/dns.md).
 - `[ca_openbao]`: the cluster CA key can live in OpenBao's Transit engine,
   imported once and not exportable, instead of `/etc/xdebbie/api-ca-key.pem`
   on the first box. Each box logs in with its own sign-only AppRole and

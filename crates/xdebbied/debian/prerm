@@ -5,7 +5,15 @@
 set -e
 
 case "$1" in
-    remove|upgrade|deconfigure|failed-upgrade)
+    remove|deconfigure)
+        # Give this box's resolver back (zoneleader-follow pointed it at
+        # the follower): settings from the follower's own env file.
+        env=/etc/xdebbie/zoneleader-follow.env
+        if [ -x /usr/bin/zoneleader ] && [ -f "$env" ]; then
+            (set -a; . "$env"; /usr/bin/zoneleader resolver off) || true
+        fi
+        ;;
+    upgrade|failed-upgrade)
         ;;
 
     *)

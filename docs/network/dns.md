@@ -42,6 +42,26 @@ ZONELEADER_LISTEN=BRIDGE_ADDRESS:53
 then `systemctl start zoneleader-follow`. Nothing else on the box may be
 listening on that address's port 53.
 
+## The box itself asks it too
+
+Each time it starts, zoneleader-follow points the box's own resolver at
+the follower (`zoneleader resolver on`), so the box itself (ssh, git,
+apt, xdebbied) gets the mesh's answers. Without this the box asks the
+LAN's resolver, which may answer for the same names with something else:
+a public wildcard, for example, that sends `ssh.gitea.MESH` to the router
+and so to another machine's ssh (a "host key changed" warning).
+
+| the box uses | what changes |
+|---|---|
+| systemd-resolved | `/etc/systemd/resolved.conf.d/zoneleader-follow.conf`: the follower's address, for the zones only (`Domains=~ZONE`) |
+| NetworkManager | the follower's address is added to the DNS of the default route's connection, ahead of the servers DHCP gives; other names are forwarded on by the follower |
+| neither | nothing; it says which `nameserver` line to put first in `/etc/resolv.conf` |
+
+The follower never forwards to its own address, so this cannot loop.
+`ZONELEADER_RESOLVER=off` in the env file leaves the resolver alone;
+`zoneleader resolver off` (run with the env file's settings) and removing
+the package undo it.
+
 All the settings are in crates/zoneleader/src/follow/settings.rs.
 
 ## Checking it
