@@ -28,7 +28,7 @@ pub const TOKEN: &str = "cluster-secret";
 pub fn ca_in(dir: &Path) -> (ApiTlsPaths, CaSigner) {
     let paths = paths_in(dir);
     api_tls::ensure_api_tls("ca-box", false, &paths).unwrap();
-    let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key)
+    let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key, None)
         .unwrap()
         .unwrap();
     (paths, signer)
@@ -109,7 +109,7 @@ impl CaBox {
     pub async fn start_with(network: Option<&str>) -> Self {
         let dir = tempfile::tempdir().unwrap();
         let paths = api_tls::generate_localhost(dir.path());
-        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key)
+        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key, None)
             .unwrap()
             .unwrap();
         let ca_pem = signer.ca_pem().to_string();

@@ -53,6 +53,18 @@ tls_key = "/etc/xdebbie/api-key.pem"
 # forwarded to it. Unset on the first box.
 ca_url = "https://box0.example.org:23443"
 
+# Sign with the cluster CA key held in OpenBao's Transit engine
+# instead of ca_key; any box set up this way can approve joins and
+# renew certificates (docs/compute/security.md).
+# [ca_openbao]
+# url = "https://OPENBAO_ADDRESS:8200"  # https; http only to loopback
+# tls_ca_file = "/etc/xdebbie/openbao-ca.pem"  # if not in the system roots
+# mount = "transit"
+# key = "xdebbie-ca"
+# approle_mount = "approle"
+# role_id_file = "/etc/xdebbie/openbao-role-id"
+# secret_id_file = "/etc/xdebbie/openbao-secret-id"  # root:root 0600
+
 # --- Cluster --------------------------------------------------------
 # Discovery and leader election (docs/network/discovery.md and
 # docs/compute/leader.md). Off: this box leads alone and decides only

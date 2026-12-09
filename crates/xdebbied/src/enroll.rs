@@ -271,7 +271,7 @@ impl Enrollments {
     ) -> Result<Enrollment> {
         let Some(signer) = &self.signer else {
             bail!(
-                "this box does not hold the cluster CA key; approve on the box that was bootstrapped first"
+                "this box cannot sign: approve on the box that was bootstrapped first, or set [ca_openbao] here"
             );
         };
         let mut recs = self.recs.write().await;
@@ -336,7 +336,7 @@ impl Enrollments {
     pub fn renew_client(&self, cn: &str, csr: &str) -> Result<(String, String)> {
         let Some(signer) = &self.signer else {
             bail!(
-                "this box does not hold the cluster CA key; renew on the box that was bootstrapped first"
+                "this box cannot sign: renew on the box that was bootstrapped first, or set [ca_openbao] here"
             );
         };
         let (cert, name) = signer.sign_client_csr(csr)?;
@@ -382,7 +382,7 @@ mod tests {
             server_key: dir.join("key.pem"),
         };
         api_tls::ensure_api_tls("ca-box", false, &paths).unwrap();
-        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key)
+        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key, None)
             .unwrap()
             .unwrap();
         (paths, signer)

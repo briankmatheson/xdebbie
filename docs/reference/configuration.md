@@ -65,6 +65,7 @@ Rules that apply to the whole file:
 | `peer_ca_dir` | path | `/etc/xdebbie/peers` | commented out | Extra CA certificates (`*.pem`) to trust. Rarely needed. |
 | `ca_key` | path | `/etc/xdebbie/api-ca-key.pem` | commented out | The cluster CA's private key. Exists only on the first box; it signs enrolments. |
 | `ca_url` | URL | unset | set by `bootstrap --join` | API of the box that holds the CA key. Enrolment calls that arrive here are forwarded there. |
+| `[ca_openbao]` | table | unset | — | Sign with the CA key held in OpenBao's Transit engine instead of `ca_key`: `url` (https; http only to loopback), `tls_ca_file`, `key` (`xdebbie-ca`), `mount` (`transit`), `approle_mount` (`approle`), `role_id_file`, `secret_id_file` (`/etc/xdebbie/openbao-role-id`, `openbao-secret-id`). [Security](../compute/security.md#the-ca-key-in-openbao). |
 | `policy` | `"spread"` or `"pack"` | `"spread"` | `"spread"` | Placement policy. `spread` prefers the emptiest host; `pack` the fullest. |
 | `reconcile_interval_secs` | integer | `5` | commented out | Seconds between reconcile passes on the leader. |
 | `host_stale_secs` | integer | `60` | commented out | A host not reached for this long is unhealthy and gets no new VMs. |

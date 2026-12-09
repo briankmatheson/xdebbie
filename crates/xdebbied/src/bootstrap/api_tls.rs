@@ -98,7 +98,7 @@ pub fn ensure_api_tls(hostname: &str, force: bool, paths: &ApiTlsPaths) -> Resul
             "Reissuing server cert for {} from the existing CA",
             hostname
         );
-        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key)?
+        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key, None)?
             .ok_or_else(|| anyhow::anyhow!("{} vanished", paths.ca_key.display()))?;
         let key = KeyPair::generate().context("generating server key")?;
         let cert = signer.issue(hostname, &sans, &key)?;
@@ -155,7 +155,7 @@ fn generate(hostname: &str, sans: &[SanType], paths: &ApiTlsPaths) -> Result<()>
     let ca_key_pem = ca_key.serialize_pem();
     let signer = CaSigner {
         cert_pem: ca_cert.pem(),
-        issuer: Issuer::new(ca_params, ca_key),
+        issuer: Issuer::new(ca_params, CaKey::File(ca_key)),
     };
 
     // ---- Server cert ----
@@ -186,24 +186,77 @@ fn generate(hostname: &str, sans: &[SanType], paths: &ApiTlsPaths) -> Result<()>
 /// the first-bootstrapped box has one.
 pub struct CaSigner {
     cert_pem: String,
-    issuer: Issuer<'static, KeyPair>,
+    issuer: Issuer<'static, CaKey>,
+}
+
+/// Where the cluster CA's private key lives: a file on this box, or a
+/// non-exportable key in OpenBao's Transit engine (ca_openbao.rs).
+pub enum CaKey {
+    File(KeyPair),
+    OpenBao(super::ca_openbao::TransitKey),
+}
+
+impl PublicKeyData for CaKey {
+    fn der_bytes(&self) -> &[u8] {
+        match self {
+            CaKey::File(k) => k.der_bytes(),
+            CaKey::OpenBao(k) => k.der_bytes(),
+        }
+    }
+    fn algorithm(&self) -> &'static rcgen::SignatureAlgorithm {
+        match self {
+            CaKey::File(k) => k.algorithm(),
+            CaKey::OpenBao(k) => k.algorithm(),
+        }
+    }
+}
+
+impl rcgen::SigningKey for CaKey {
+    fn sign(&self, msg: &[u8]) -> Result<Vec<u8>, rcgen::Error> {
+        match self {
+            CaKey::File(k) => k.sign(msg),
+            CaKey::OpenBao(k) => k.sign(msg),
+        }
+    }
 }
 
 impl CaSigner {
-    /// `Ok(None)` when there is no CA key here (a member box).
-    pub fn load(ca_cert: &Path, ca_key: &Path) -> Result<Option<Self>> {
-        if !ca_key.exists() {
+    /// `Ok(None)` when there is no CA key here (a member box). With
+    /// `openbao` set the key is OpenBao's and a key file is ignored.
+    pub fn load(
+        ca_cert: &Path,
+        ca_key: &Path,
+        openbao: Option<&super::ca_openbao::OpenBaoCa>,
+    ) -> Result<Option<Self>> {
+        if openbao.is_none() && !ca_key.exists() {
             return Ok(None);
         }
         let cert_pem = std::fs::read_to_string(ca_cert)
             .with_context(|| format!("reading {}", ca_cert.display()))?;
-        let key_pem = std::fs::read_to_string(ca_key)
-            .with_context(|| format!("reading {}", ca_key.display()))?;
-        let key =
-            KeyPair::from_pem(&key_pem).with_context(|| format!("parsing {}", ca_key.display()))?;
+        let key = match openbao {
+            Some(cfg) => {
+                CaKey::OpenBao(super::ca_openbao::TransitKey::new(cfg.clone(), &cert_pem)?)
+            }
+            None => {
+                let key_pem = std::fs::read_to_string(ca_key)
+                    .with_context(|| format!("reading {}", ca_key.display()))?;
+                CaKey::File(
+                    KeyPair::from_pem(&key_pem)
+                        .with_context(|| format!("parsing {}", ca_key.display()))?,
+                )
+            }
+        };
         let issuer = Issuer::from_ca_cert_pem(&cert_pem, key)
             .with_context(|| format!("parsing {}", ca_cert.display()))?;
         Ok(Some(Self { cert_pem, issuer }))
+    }
+
+    /// `"file"` or `"openbao"`, for logs and `xdctl`.
+    pub fn backend(&self) -> &'static str {
+        match self.issuer.key() {
+            CaKey::File(_) => "file",
+            CaKey::OpenBao(_) => "openbao",
+        }
     }
 
     /// PEM of the CA certificate.
@@ -575,7 +628,7 @@ mod tests {
         assert_eq!(csr_fingerprint(&csr.csr_pem).unwrap(), csr.fingerprint);
 
         // CA side.
-        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key)
+        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key, None)
             .unwrap()
             .unwrap();
         let cert_pem = signer.sign_csr(&csr.csr_pem).unwrap();
@@ -609,6 +662,37 @@ mod tests {
             cert_fingerprint(signer.ca_pem()).unwrap().len(),
             "sha256:".len() + 64
         );
+    }
+
+    #[test]
+    fn a_ca_key_in_openbao_signs_certificates_that_chain() {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = test_paths(dir.path());
+        generate("ca-box", &server_sans("ca-box"), &paths).unwrap();
+        let key_pem = std::fs::read_to_string(&paths.ca_key).unwrap();
+        let bao = crate::bootstrap::ca_openbao::tests::FakeBao::start(&key_pem);
+        let cfg = bao.config(dir.path());
+        // the key file is gone: only OpenBao can sign
+        std::fs::remove_file(&paths.ca_key).unwrap();
+        let signer = CaSigner::load(&paths.ca_cert, &paths.ca_key, Some(&cfg))
+            .unwrap()
+            .unwrap();
+        assert_eq!(signer.backend(), "openbao");
+
+        let csr = make_csr("joiner.example").unwrap();
+        let cert_pem = signer.sign_csr(&csr.csr_pem).unwrap();
+        let (der,) = parse(&cert_pem);
+        let (_, x) = x509_parser::parse_x509_certificate(&der).unwrap();
+        let (ca_der,) = parse(signer.ca_pem());
+        let (_, ca) = x509_parser::parse_x509_certificate(&ca_der).unwrap();
+        x.verify_signature(Some(ca.public_key())).unwrap();
+
+        let client = make_csr("laptop").unwrap();
+        let (client_pem, name) = signer.sign_client_csr(&client.csr_pem).unwrap();
+        assert_eq!(name, "laptop");
+        let (cder,) = parse(&client_pem);
+        let (_, c) = x509_parser::parse_x509_certificate(&cder).unwrap();
+        c.verify_signature(Some(ca.public_key())).unwrap();
     }
 
     #[test]
