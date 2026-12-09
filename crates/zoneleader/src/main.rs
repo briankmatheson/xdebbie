@@ -8,6 +8,7 @@
 //! zoneleader serve DECLARED.json SOURCE              serve them to secondaries
 //! zoneleader check ZONE                              is this replica serving it?
 //! zoneleader follow                                  a box's copy of the zones, and its DNS
+//! zoneleader resolver on|off                         point this box's resolver at it
 //! ```
 //!
 //! `follow` runs on every box (follow/mod.rs; its settings in
@@ -106,7 +107,7 @@ fn render(declared: &Path, said_dir: &Path, out: &Path) -> Result<()> {
 }
 
 const USAGE: &str = "usage: zoneleader render DECLARED.json SAID_DIR OUT_DIR \
-    | serve DECLARED.json SOURCE | check ZONE | follow";
+    | serve DECLARED.json SOURCE | check ZONE | follow | resolver on|off";
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -124,6 +125,9 @@ async fn main() -> Result<()> {
         }
         [cmd, zone] if cmd == "check" => check::check(zone).await,
         [cmd] if cmd == "follow" => follow::follow(follow::Settings::from_env()?).await,
+        [cmd, on] if cmd == "resolver" && (on == "on" || on == "off") => {
+            follow::resolver(on == "on")
+        }
         _ => bail!(USAGE),
     }
 }

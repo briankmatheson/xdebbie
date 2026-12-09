@@ -8,13 +8,15 @@
 //! are kept on disk: a box that starts while the leader is away (the
 //! leader runs in a cluster whose nodes resolve through the boxes) answers
 //! from its last copy. Questions about other names go on to the box's own
-//! resolvers (forward.rs). Settings: settings.rs.
+//! resolvers (forward.rs). Settings: settings.rs. The box's own resolver
+//! is pointed at the follower by `zoneleader resolver on` (resolver.rs).
 
 mod copy;
 mod fetch;
 mod forward;
 mod listen;
 mod lookup;
+mod resolver;
 mod settings;
 
 #[cfg(test)]
@@ -27,6 +29,7 @@ use anyhow::Result;
 use hickory_proto::rr::Name;
 use tokio::sync::Notify;
 
+pub use resolver::resolver;
 pub use settings::Settings;
 
 const EVERY: Duration = Duration::from_secs(15);

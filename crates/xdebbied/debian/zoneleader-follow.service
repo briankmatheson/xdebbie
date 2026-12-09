@@ -14,6 +14,9 @@ After=network-online.target xdebbied.service
 Environment=ZONELEADER_DIR=/var/lib/zoneleader
 EnvironmentFile=/etc/xdebbie/zoneleader-follow.env
 ExecStart=/usr/bin/zoneleader follow
+# point this box's own resolver at the follower (as root: "+"; a failure
+# there must not stop the DNS: "-"). ZONELEADER_RESOLVER=off skips it.
+ExecStartPost=-+/usr/bin/zoneleader resolver on
 # the bridge's address may not be there yet: try again
 Restart=always
 RestartSec=5

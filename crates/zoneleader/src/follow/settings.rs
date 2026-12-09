@@ -14,6 +14,9 @@
 //!   loopback left out).
 //! - `ZONELEADER_CLIENTS`: who may ask, addresses or `ADDR/BITS` (default:
 //!   the private networks and loopback). Anyone else is REFUSED.
+//! - `ZONELEADER_RESOLVER`: `off` leaves this box's own resolver alone
+//!   (default: `zoneleader resolver on` points it at the follower;
+//!   resolver.rs).
 
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
@@ -39,7 +42,7 @@ pub struct Settings {
     pub clients: Vec<Net>,
 }
 
-fn items(text: &str) -> impl Iterator<Item = &str> {
+pub fn items(text: &str) -> impl Iterator<Item = &str> {
     text.split(',').map(str::trim).filter(|s| !s.is_empty())
 }
 
@@ -54,7 +57,7 @@ pub fn address(text: &str) -> Result<SocketAddr> {
     Ok(SocketAddr::new(ip, 53))
 }
 
-fn zone(text: &str) -> Result<Name> {
+pub fn zone(text: &str) -> Result<Name> {
     let name = Name::from_ascii(format!("{}.", text.trim_end_matches('.')))?;
     Ok(name.to_lowercase())
 }
