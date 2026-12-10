@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.2] - 2026-12-10
+
 ### Fixed
 - Every box with `[frontdoor]` held the door at once: ufw dropped the
   other boxes' VRRP adverts (protocol 112), so each keepalived heard only
