@@ -29,6 +29,16 @@ pub trait DoorOps: Send + Sync {
     fn reload_keepalived(&self) -> Result<()>;
     /// Let the other boxes' VRRP adverts in on `dev` (ufw).
     fn allow_vrrp(&self, dev: &str) -> Result<()>;
+    /// Replace nft table `ip table` with `ruleset` in one transaction.
+    fn nft_replace(&self, table: &str, ruleset: &str) -> Result<()>;
+    /// Remove nft table `ip table` if it is there.
+    fn nft_delete(&self, table: &str) -> Result<()>;
+    /// Marked replies ([`super::forward`]) go via `via` on `dev`, or by
+    /// the main table when `None`. Adds the fwmark rule once.
+    fn reply_route(&self, via: Option<Ipv4Addr>, dev: &str) -> Result<()>;
+    /// Insert an iptables FORWARD rule (ufw's and libvirt's chain) first,
+    /// unless it is there.
+    fn forward_accept(&self, rule: &[String]) -> Result<()>;
     /// Two gratuitous ARP replies for `addr` from `mac` out of `dev`.
     fn garp(&self, dev: &str, mac: [u8; 6], addr: Ipv4Addr) -> Result<()>;
 }
@@ -41,6 +51,33 @@ fn run(bin: &str, args: &[&str]) -> Result<String> {
         .args(args)
         .output()
         .with_context(|| format!("running {bin}"))?;
+    if !out.status.success() {
+        bail!(
+            "{bin} {}: {}",
+            args.join(" "),
+            String::from_utf8_lossy(&out.stderr).trim()
+        );
+    }
+    Ok(String::from_utf8_lossy(&out.stdout).into_owned())
+}
+
+/// [`run`] with `input` on stdin (`nft -f -`).
+fn run_stdin(bin: &str, args: &[&str], input: &str) -> Result<String> {
+    use std::io::Write;
+    use std::process::Stdio;
+    let mut child = Command::new(bin)
+        .args(args)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .with_context(|| format!("running {bin}"))?;
+    child
+        .stdin
+        .take()
+        .context("stdin")?
+        .write_all(input.as_bytes())?;
+    let out = child.wait_with_output()?;
     if !out.status.success() {
         bail!(
             "{bin} {}: {}",
@@ -149,6 +186,66 @@ impl DoorOps for RealOps {
             .map(|_| ())
     }
 
+    fn nft_replace(&self, table: &str, ruleset: &str) -> Result<()> {
+        // declaring the table first makes the delete safe when it is absent
+        let all = format!("table ip {table} {{}}\ndelete table ip {table}\n{ruleset}");
+        run_stdin("nft", &["-f", "-"], &all).map(|_| ())
+    }
+
+    fn nft_delete(&self, table: &str) -> Result<()> {
+        let all = format!("table ip {table} {{}}\ndelete table ip {table}\n");
+        run_stdin("nft", &["-f", "-"], &all).map(|_| ())
+    }
+
+    fn reply_route(&self, via: Option<Ipv4Addr>, dev: &str) -> Result<()> {
+        use super::forward::{REPLY_MARK, ROUTE_TABLE};
+        let (mark, table) = (format!("{REPLY_MARK:#x}"), ROUTE_TABLE.to_string());
+        let rules = run("ip", &["rule", "show", "fwmark", &mark])?;
+        if !rules.contains(&format!("lookup {table}")) {
+            run(
+                "ip",
+                &[
+                    "rule", "add", "fwmark", &mark, "lookup", &table, "priority", &table,
+                ],
+            )?;
+        }
+        match via {
+            Some(v) => run(
+                "ip",
+                &[
+                    "route",
+                    "replace",
+                    "default",
+                    "via",
+                    &v.to_string(),
+                    "dev",
+                    dev,
+                    "table",
+                    &table,
+                ],
+            ),
+            None => run("ip", &["route", "flush", "table", &table]),
+        }
+        .map(|_| ())
+    }
+
+    fn forward_accept(&self, rule: &[String]) -> Result<()> {
+        let args = |op: &str| {
+            let mut a = vec![op.to_string(), "FORWARD".into()];
+            a.extend(rule.iter().cloned());
+            a
+        };
+        let check: Vec<String> = args("-C");
+        let refs: Vec<&str> = check.iter().map(String::as_str).collect();
+        if run("iptables", &refs).is_ok() {
+            return Ok(());
+        }
+        let mut insert = args("-I");
+        insert.insert(2, "1".into());
+        let refs: Vec<&str> = insert.iter().map(String::as_str).collect();
+        run("iptables", &refs).map(|_| ())
+    }
+
     fn garp(&self, dev: &str, mac: [u8; 6], addr: Ipv4Addr) -> Result<()> {
         send_garp(dev, mac, addr)
     }
@@ -237,6 +334,9 @@ pub struct FakeOps {
     pub files: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, String>>,
     pub reloads: std::sync::Mutex<usize>,
     pub vrrp_allowed: std::sync::Mutex<Vec<String>>,
+    pub nft: std::sync::Mutex<std::collections::BTreeMap<String, String>>,
+    pub routes: std::sync::Mutex<Vec<Option<Ipv4Addr>>>,
+    pub accepts: std::sync::Mutex<Vec<String>>,
     pub garps: std::sync::Mutex<Vec<Ipv4Addr>>,
     pub sysctls: std::sync::Mutex<Vec<String>>,
 }
@@ -304,6 +404,25 @@ impl DoorOps for FakeOps {
     }
     fn allow_vrrp(&self, dev: &str) -> Result<()> {
         self.vrrp_allowed.lock().unwrap().push(dev.to_string());
+        Ok(())
+    }
+    fn nft_replace(&self, table: &str, ruleset: &str) -> Result<()> {
+        self.nft
+            .lock()
+            .unwrap()
+            .insert(table.into(), ruleset.into());
+        Ok(())
+    }
+    fn nft_delete(&self, table: &str) -> Result<()> {
+        self.nft.lock().unwrap().remove(table);
+        Ok(())
+    }
+    fn reply_route(&self, via: Option<Ipv4Addr>, _dev: &str) -> Result<()> {
+        self.routes.lock().unwrap().push(via);
+        Ok(())
+    }
+    fn forward_accept(&self, rule: &[String]) -> Result<()> {
+        self.accepts.lock().unwrap().push(rule.join(" "));
         Ok(())
     }
     fn garp(&self, _dev: &str, _mac: [u8; 6], addr: Ipv4Addr) -> Result<()> {

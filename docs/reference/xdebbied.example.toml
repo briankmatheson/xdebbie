@@ -84,6 +84,8 @@ ca_url = "https://box0.example.org:23443"
 # check_script = "/etc/xdebbie/frontdoor-check"
 # state_file = "/run/xdebbie/frontdoor.state"
 # alive_file = "/run/xdebbie/frontdoor.alive"
+# public_ip = "203.0.113.7"         # the router's public address, for hairpin
+# forward = []                      # [[frontdoor.forward]] tables
 
 # --- Cluster --------------------------------------------------------
 # Discovery and leader election (docs/network/discovery.md and

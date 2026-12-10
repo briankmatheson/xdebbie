@@ -437,7 +437,7 @@ async fn run(cli: Cli) -> anyhow::Result<()> {
         let ops: Arc<dyn frontdoor::ops::DoorOps> = Arc::new(frontdoor::ops::RealOps);
         match frontdoor::Manager::new(fd, ops, door.clone(), cfg.state_dir()) {
             Ok(m) => {
-                tokio::spawn(m.run());
+                tokio::spawn(m.with_bridge(cfg.mesh_config().bridge()).run());
             }
             Err(e) => fatal_config(e),
         }

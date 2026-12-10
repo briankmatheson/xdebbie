@@ -101,9 +101,48 @@ backup.
 - If the router still sends traffic to the old box after a failover, then
   it ignored the gratuitous ARP: it will follow within its ARP timeout.
 
+## Port forwards
+
+The router forwards to the door's address; the door's holder forwards on
+to the services, and the forwards move with the door.
+
+```toml
+[frontdoor]
+interface = "eno1"
+public_ip = "203.0.113.7"     # optional: the router's public address, for hairpin
+
+[[frontdoor.forward]]
+proto = "tcp"
+ports = [80, 443]
+to = "10.23.0.243"            # a load balancer on the VM network
+
+[[frontdoor.forward]]
+proto = "udp"
+ports = [53]
+to = "10.23.0.243"
+outside_only = true           # not the LAN's own queries to the door
+```
+
+The same forwards on every box.
+
+| where | what |
+|---|---|
+| the holder | nft table `xdebbie_frontdoor`: DNAT from the door's address (and `public_ip`) to each target; hairpinned traffic from the VM network is masqueraded |
+| every box | nft table `xdebbie_frontdoor_reply` marks replies from the targets' forwarded ports to anything outside the mesh (`0x2323`), unless this box DNATed the connection itself |
+| every box | `ip rule fwmark 0x2323 lookup 2323`; table 2323's default route is the holder's bridge address (`10.23.H.1`), empty on the holder |
+| every box | an iptables FORWARD accept for DNATed flows to each target, and `xdebbie_host`'s forward chain lets them into the bridge; no ICMP redirects on the bridge |
+
+Replies go back through the holder, where the DNAT's connection state
+turns them back, so the services see the client's own address. When the
+door moves, every box points table 2323 at the new holder within a pass.
+
+Check on any box:
+
+```bash
+ip route show table 2323          # default via the holder (nothing on the holder)
+nft list table ip xdebbie_frontdoor   # on the holder only
+```
+
 ## Not built yet
 
-- Port forwarding and the reply routes for it: today the forwards
-  (DNAT from the door's address to the gateways) are set by hand on one
-  box. They move into `[frontdoor]` next, so they follow the holder.
 - Laptops (xdj) using the door's address as their WireGuard endpoint.

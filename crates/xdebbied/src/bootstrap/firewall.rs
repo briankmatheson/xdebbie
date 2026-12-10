@@ -100,6 +100,9 @@ pub struct FirewallSpec {
     pub underlay_abe: Option<UnderlayAbe>,
     /// `[frontdoor] interface`: VRRP from the other boxes arrives there.
     pub frontdoor_iface: Option<String>,
+    /// `[[frontdoor.forward]]` targets: DNATed flows to them may enter
+    /// the VM bridge.
+    pub frontdoor_targets: Vec<Ipv4Addr>,
 }
 
 /// The ufw rule letting the other boxes' VRRP adverts in on `iface`.
@@ -249,6 +252,11 @@ impl FirewallSpec {
             storage,
             underlay_abe,
             frontdoor_iface: cfg.frontdoor.as_ref().map(|f| f.interface.clone()),
+            frontdoor_targets: cfg
+                .frontdoor
+                .as_ref()
+                .map(|f| crate::frontdoor::forward::targets(&f.forward))
+                .unwrap_or_default(),
         }
     }
 
@@ -375,6 +383,19 @@ impl FirewallSpec {
             out.push_str(&format!(
                 "    iifname {br} counter drop\n    oifname {br} counter drop\n",
                 br = quote(&s.bridge)
+            ));
+        }
+        // the front door's forwards: DNATed on purpose, by the door's holder
+        if !self.frontdoor_targets.is_empty() {
+            let to: Vec<String> = self
+                .frontdoor_targets
+                .iter()
+                .map(|t| t.to_string())
+                .collect();
+            out.push_str(&format!(
+                "    oifname {br} ip daddr {{ {} }} ct status dnat counter accept\n",
+                to.join(", "),
+                br = quote(&e.bridge)
             ));
         }
         out.push_str(&format!(
@@ -720,6 +741,7 @@ mod tests {
             storage: None,
             underlay_abe: None,
             frontdoor_iface: None,
+            frontdoor_targets: vec![],
         }
     }
 
