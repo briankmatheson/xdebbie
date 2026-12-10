@@ -27,6 +27,8 @@ pub trait DoorOps: Send + Sync {
     /// Create `path` or set its mtime to now.
     fn touch(&self, path: &Path) -> Result<()>;
     fn reload_keepalived(&self) -> Result<()>;
+    /// Let the other boxes' VRRP adverts in on `dev` (ufw).
+    fn allow_vrrp(&self, dev: &str) -> Result<()>;
     /// Two gratuitous ARP replies for `addr` from `mac` out of `dev`.
     fn garp(&self, dev: &str, mac: [u8; 6], addr: Ipv4Addr) -> Result<()>;
 }
@@ -141,6 +143,12 @@ impl DoorOps for RealOps {
         run("systemctl", &["reload-or-restart", "keepalived"]).map(|_| ())
     }
 
+    fn allow_vrrp(&self, dev: &str) -> Result<()> {
+        // ufw skips a rule it already has
+        crate::bootstrap::firewall::ufw_run(&crate::bootstrap::firewall::frontdoor_vrrp_rule(dev))
+            .map(|_| ())
+    }
+
     fn garp(&self, dev: &str, mac: [u8; 6], addr: Ipv4Addr) -> Result<()> {
         send_garp(dev, mac, addr)
     }
@@ -228,6 +236,7 @@ pub struct FakeOps {
     pub links: std::sync::Mutex<std::collections::BTreeMap<String, Vec<(Ipv4Addr, u8)>>>,
     pub files: std::sync::Mutex<std::collections::BTreeMap<std::path::PathBuf, String>>,
     pub reloads: std::sync::Mutex<usize>,
+    pub vrrp_allowed: std::sync::Mutex<Vec<String>>,
     pub garps: std::sync::Mutex<Vec<Ipv4Addr>>,
     pub sysctls: std::sync::Mutex<Vec<String>>,
 }
@@ -291,6 +300,10 @@ impl DoorOps for FakeOps {
     }
     fn reload_keepalived(&self) -> Result<()> {
         *self.reloads.lock().unwrap() += 1;
+        Ok(())
+    }
+    fn allow_vrrp(&self, dev: &str) -> Result<()> {
+        self.vrrp_allowed.lock().unwrap().push(dev.to_string());
         Ok(())
     }
     fn garp(&self, _dev: &str, _mac: [u8; 6], addr: Ipv4Addr) -> Result<()> {

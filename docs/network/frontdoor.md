@@ -91,8 +91,10 @@ backup.
   installed: `systemctl status keepalived`, and look for `xdebbie_frontdoor`
   in `journalctl -u keepalived`.
 - If two boxes say `master`, then VRRP adverts do not reach each other:
-  the LAN drops multicast, or a firewall drops protocol 112. Set
-  `unicast_peers`, or allow VRRP (`ufw allow in on eno1 proto vrrp`).
+  the LAN drops multicast, or a firewall drops protocol 112. xdebbied
+  adds `ufw allow in on INTERFACE proto vrrp` itself (at start and in
+  bootstrap); check it is there with `ufw status`, or set `unicast_peers`
+  if the LAN drops multicast.
 - If the holder has no address and `last_error` says "no DHCP reply", then
   the router does not answer on that MAC: check its DHCP range, or set a
   fixed `address`.

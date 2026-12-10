@@ -7,6 +7,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- Every box with `[frontdoor]` held the door at once: ufw dropped the
+  other boxes' VRRP adverts (protocol 112), so each keepalived heard only
+  itself and the door's address and MAC were on two boxes. xdebbied now
+  allows VRRP in on the front door's interface, when the door starts and
+  as part of bootstrap's firewall (removed again with `[frontdoor]`).
+
 ## [0.36.1] - 2026-12-10
 
 ### Fixed

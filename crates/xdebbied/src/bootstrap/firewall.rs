@@ -98,6 +98,16 @@ pub struct FirewallSpec {
     pub storage: Option<StorageFw>,
     /// This box's abe on the underlay, if its `abe` URL is there.
     pub underlay_abe: Option<UnderlayAbe>,
+    /// `[frontdoor] interface`: VRRP from the other boxes arrives there.
+    pub frontdoor_iface: Option<String>,
+}
+
+/// The ufw rule letting the other boxes' VRRP adverts in on `iface`.
+/// Without it each box only hears itself, and every box holds the door.
+pub fn frontdoor_vrrp_rule(iface: &str) -> Vec<String> {
+    args(&format!(
+        "allow in on {iface} proto vrrp comment 'xdebbie front door vrrp on {iface}'"
+    ))
 }
 
 /// What the underlay lets in for this box's abe: other boxes' hosts
@@ -238,6 +248,7 @@ impl FirewallSpec {
             egress,
             storage,
             underlay_abe,
+            frontdoor_iface: cfg.frontdoor.as_ref().map(|f| f.interface.clone()),
         }
     }
 
@@ -321,6 +332,9 @@ impl FirewallSpec {
                 "allow in on {ifc} proto tcp from {net} to {addr} port {p} comment 'xdebbie abe api {p} on {ifc}'",
                 p = u.api_port
             )));
+        }
+        if let Some(i) = &self.frontdoor_iface {
+            r.push(frontdoor_vrrp_rule(i));
         }
         r
     }
@@ -705,6 +719,7 @@ mod tests {
             }),
             storage: None,
             underlay_abe: None,
+            frontdoor_iface: None,
         }
     }
 
@@ -973,6 +988,28 @@ box = 5
                 "iifname != \"virbr-xdebbie\" oifname \"virbr-xdebbie\" ct state new counter drop"
             ),
             "{t}"
+        );
+    }
+
+    #[test]
+    fn a_front_door_lets_vrrp_in_on_its_interface_only_when_set() {
+        let mut spec = FirewallSpec::minimal();
+        let vrrp = |s: &FirewallSpec| {
+            s.rules()
+                .into_iter()
+                .any(|r| r.contains(&"vrrp".to_string()))
+        };
+        assert!(!vrrp(&spec));
+        spec.frontdoor_iface = Some("eno1".into());
+        let rules = spec.rules();
+        let rule = rules
+            .iter()
+            .find(|r| r.contains(&"vrrp".to_string()))
+            .unwrap();
+        assert_eq!(rule[..5], ["allow", "in", "on", "eno1", "proto"]);
+        assert!(
+            spec.wanted_comments()
+                .contains(&"xdebbie front door vrrp on eno1".to_string())
         );
     }
 }
