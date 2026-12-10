@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.0] - 2026-12-10
+
 ### Added
 - zoneleader-follow points the box's own resolver at the follower when it
   starts (`zoneleader resolver on`): a systemd-resolved drop-in for the
