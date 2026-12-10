@@ -351,6 +351,12 @@ fn frontdoor_block() -> Block {
             live("check_script", s("/etc/xdebbie/frontdoor-check"), ""),
             live("state_file", s("/run/xdebbie/frontdoor.state"), ""),
             live("alive_file", s("/run/xdebbie/frontdoor.alive"), ""),
+            live(
+                "public_ip",
+                s("203.0.113.7"),
+                "the router's public address, for hairpin",
+            ),
+            live("forward", "[]", "[[frontdoor.forward]] tables"),
         ],
         ..Block::default()
     }

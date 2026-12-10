@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+- `[[frontdoor.forward]]`: port forwards that follow the front door. The
+  holder DNATs the door's address (and `public_ip`, for hairpin) to each
+  target; every other box routes the targets' replies to the holder
+  (fwmark `0x2323`, table 2323, via the holder's bridge address), so the
+  services see the client's own address and the forwards move with the
+  door. Replaces forwards set by hand on one box
+  (docs/network/frontdoor.md, "Port forwards").
+
 ## [0.36.2] - 2026-12-10
 
 ### Fixed

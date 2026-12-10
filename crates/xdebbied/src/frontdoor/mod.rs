@@ -19,6 +19,7 @@
 //! then [`decide`] what to do and do it. `decide` is pure and tested here.
 
 pub mod dhcp_client;
+pub mod forward;
 pub mod keepalived;
 pub mod ops;
 
@@ -78,6 +79,13 @@ pub struct FrontdoorConfig {
     pub state_file: PathBuf,
     #[serde(default = "d_alive_file")]
     pub alive_file: PathBuf,
+    /// The public address the router forwards from, for hairpin: this box
+    /// and the VMs reaching their own public name land on the targets too.
+    #[serde(default)]
+    pub public_ip: Option<Ipv4Addr>,
+    /// Port forwards that follow the door ([`forward`]).
+    #[serde(default)]
+    pub forward: Vec<forward::Forward>,
 }
 
 fn d_vrid() -> u8 {
@@ -131,6 +139,9 @@ impl FrontdoorConfig {
         }
         if self.hostname.is_empty() || self.hostname.contains('.') {
             bail!("[frontdoor] hostname must be one label (set fqdn for the full name)");
+        }
+        for f in &self.forward {
+            f.validate()?;
         }
         self.address_mode()
     }
@@ -321,6 +332,20 @@ pub struct Manager {
     lease: Option<Lease>,
     /// The address last put on the link, to send ARP once per change.
     held: Option<Ipv4Addr>,
+    /// Its prefix, for the LAN the forwards' `outside_only` means.
+    held_prefix: u8,
+    /// The VM bridge marked replies leave by.
+    bridge: String,
+    /// The forwarding last applied: (door address, reply route).
+    forwarding: Option<(Option<Ipv4Addr>, Option<Ipv4Addr>)>,
+}
+
+/// The iptables FORWARD rule letting DNATed flows reach `to` on `bridge`.
+fn accept_rule(bridge: &str, to: Ipv4Addr) -> Vec<String> {
+    let rule = format!(
+        "-o {bridge} -d {to} -m conntrack --ctstate DNAT -m comment --comment xdebbie-frontdoor -j ACCEPT"
+    );
+    rule.split(' ').map(String::from).collect()
 }
 
 pub fn now_unix() -> u64 {
@@ -350,6 +375,9 @@ impl Manager {
             lease_file,
             lease,
             held: None,
+            held_prefix: 0,
+            bridge: "virbr-xdebbie".to_string(),
+            forwarding: None,
         })
     }
 
@@ -360,6 +388,9 @@ impl Manager {
         if let Err(e) = self.ops.allow_vrrp(&self.cfg.interface) {
             warn!(error = %format!("{e:#}"), "front door: letting VRRP in (ufw); boxes that cannot hear each other all hold the door");
         }
+        if let Err(e) = self.setup_forwarding() {
+            warn!(error = %format!("{e:#}"), "front door: setting up the forwards");
+        }
         loop {
             if let Err(e) = self.pass(now_unix()).await {
                 warn!(error = %format!("{e:#}"), "front door pass failed");
@@ -367,6 +398,58 @@ impl Manager {
             }
             tokio::time::sleep(PASS).await;
         }
+    }
+
+    /// The VM bridge (the mesh's), where marked replies leave by.
+    pub fn with_bridge(mut self, bridge: String) -> Self {
+        self.bridge = bridge;
+        self
+    }
+
+    /// Once at start, on every box with forwards: mark replies, let
+    /// DNATed flows through ufw's and libvirt's FORWARD chain, and send
+    /// no ICMP redirects on the bridge (a VM caching one would keep
+    /// sending replies to an old holder).
+    fn setup_forwarding(&self) -> Result<()> {
+        let fw = &self.cfg.forward;
+        if fw.is_empty() {
+            return self.ops.nft_delete(forward::REPLY_TABLE);
+        }
+        let marks = forward::render_reply_marks(fw, &self.bridge);
+        self.ops.nft_replace(forward::REPLY_TABLE, &marks)?;
+        self.ops.sysctl(&self.bridge, "send_redirects", "0")?;
+        for to in forward::targets(fw) {
+            self.ops.forward_accept(&accept_rule(&self.bridge, to))?;
+        }
+        Ok(())
+    }
+
+    /// Each pass: the holder DNATs from its address; every other box
+    /// routes marked replies to the holder. Applied only on change.
+    fn forward_pass(&mut self, vrrp: VrrpState, now: u64) -> Result<()> {
+        if self.cfg.forward.is_empty() {
+            return Ok(());
+        }
+        let door = self.held.filter(|_| vrrp == VrrpState::Master);
+        let holder = self.shared.holder(now).map(|a| a.box_id);
+        let via = forward::reply_via(self.shared.box_id, holder, door.is_some());
+        if self.forwarding == Some((door, via)) {
+            return Ok(());
+        }
+        self.apply_holder_nat(door)?;
+        self.ops.reply_route(via, &self.bridge)?;
+        info!(door = ?door, reply_via = ?via, "front door: forwarding");
+        self.forwarding = Some((door, via));
+        Ok(())
+    }
+
+    fn apply_holder_nat(&self, door: Option<Ipv4Addr>) -> Result<()> {
+        let Some(addr) = door else {
+            return self.ops.nft_delete(forward::NAT_TABLE);
+        };
+        let lan = forward::network_of(addr, self.held_prefix);
+        let nat = forward::render_holder_nat(&self.cfg.forward, addr, &lan, self.cfg.public_ip);
+        self.ops.nft_replace(forward::NAT_TABLE, &nat)
     }
 
     /// Touch the alive file every [`PASS`] on its own task, so a pass
@@ -405,7 +488,7 @@ impl Manager {
         });
         self.act(action, now).await?;
         self.publish(vrrp);
-        Ok(())
+        self.forward_pass(vrrp, now)
     }
 
     fn write_keepalived(&self) -> Result<()> {
@@ -486,6 +569,7 @@ impl Manager {
         if !have.contains(&(addr, prefix)) {
             self.ops.addr_add(link, addr, prefix)?;
         }
+        self.held_prefix = prefix;
         if self.held != Some(addr) {
             info!(%addr, prefix, "front door: address up; announcing it");
             self.ops.garp(link, self.cfg.mac(), addr)?;
@@ -721,5 +805,79 @@ mod tests {
             shared.holder(100 + ADVERT_TTL_SECS + 1).is_none(),
             "stale adverts are forgotten"
         );
+    }
+
+    fn forwarding_manager(ops: Arc<FakeOps>) -> (Manager, Arc<Shared>) {
+        let mut c = cfg("192.0.2.50/24");
+        c.forward = vec![forward::Forward {
+            proto: "tcp".into(),
+            ports: vec![80, 443],
+            to: [10, 23, 0, 243].into(),
+            outside_only: false,
+        }];
+        let shared = Shared::new(3, true);
+        let m = Manager::new(c, ops, shared.clone(), "/var/lib/xdebbie".into()).unwrap();
+        (m.with_bridge("virbr-x".into()), shared)
+    }
+
+    #[tokio::test]
+    async fn the_holder_forwards_and_the_others_send_replies_to_it() {
+        let ops = Arc::new(FakeOps::default());
+        ops.links.lock().unwrap().insert("eno1".into(), vec![]);
+        let (mut m, shared) = forwarding_manager(ops.clone());
+        m.setup_forwarding().unwrap();
+        assert!(ops.nft.lock().unwrap().contains_key(forward::REPLY_TABLE));
+        assert_eq!(ops.accepts.lock().unwrap().len(), 1);
+
+        shared.saw(
+            Advert {
+                box_id: 5,
+                addr: None,
+            },
+            0,
+        );
+        m.pass(0).await.unwrap();
+        assert_eq!(
+            *ops.routes.lock().unwrap(),
+            vec![Some([10, 23, 5, 1].into())]
+        );
+        assert!(!ops.nft.lock().unwrap().contains_key(forward::NAT_TABLE));
+        m.pass(1).await.unwrap();
+        assert_eq!(
+            ops.routes.lock().unwrap().len(),
+            1,
+            "applied only on change"
+        );
+
+        let state = PathBuf::from("/run/xdebbie/frontdoor.state");
+        ops.files.lock().unwrap().insert(state, "MASTER\n".into());
+        m.pass(2).await.unwrap(); // makes the link
+        m.pass(3).await.unwrap(); // holds the address, then forwards
+        let nat = ops
+            .nft
+            .lock()
+            .unwrap()
+            .get(forward::NAT_TABLE)
+            .cloned()
+            .unwrap();
+        assert!(
+            nat.contains(
+                "ip daddr { 192.0.2.50 } tcp dport { 80, 443 } counter dnat to 10.23.0.243"
+            )
+        );
+        assert_eq!(
+            ops.routes.lock().unwrap().last(),
+            Some(&None),
+            "the holder uses its own routes"
+        );
+    }
+
+    #[tokio::test]
+    async fn without_forwards_nothing_is_routed() {
+        let ops = Arc::new(FakeOps::default());
+        let (mut m, _) = manager("192.0.2.50/24", ops.clone());
+        m.pass(0).await.unwrap();
+        assert!(ops.routes.lock().unwrap().is_empty());
+        assert!(ops.nft.lock().unwrap().is_empty());
     }
 }
