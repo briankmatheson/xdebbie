@@ -357,6 +357,9 @@ impl Manager {
     pub async fn run(mut self) {
         info!(interface = %self.cfg.interface, vrid = self.cfg.vrid, address = %self.cfg.address, "front door: keepalived elects the holder");
         self.keep_alive();
+        if let Err(e) = self.ops.allow_vrrp(&self.cfg.interface) {
+            warn!(error = %format!("{e:#}"), "front door: letting VRRP in (ufw); boxes that cannot hear each other all hold the door");
+        }
         loop {
             if let Err(e) = self.pass(now_unix()).await {
                 warn!(error = %format!("{e:#}"), "front door pass failed");
