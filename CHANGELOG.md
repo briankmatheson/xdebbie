@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.36.1] - 2026-12-10
+
 ### Fixed
 - The front door's DHCP lease: the client asked on the door's own link,
   which has no IPv4 address before the ACK, and Linux drops IPv4 arriving
