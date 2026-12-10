@@ -7,6 +7,19 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+- The front door's DHCP lease: the client asked on the door's own link,
+  which has no IPv4 address before the ACK, and Linux drops IPv4 arriving
+  on such a link while rp_filter is on, so the router's OFFER never
+  reached it ("no DHCP reply"). It now asks on the LAN interface from the
+  door's MAC through a raw socket, the way DHCP clients do.
+- The front door flapped while DHCP had no answer: a pass waiting on the
+  server (up to half a minute) stopped touching the alive file, so
+  keepalived gave the door away. The alive file has its own timer now.
+- xdebbied could not write `/etc/keepalived/keepalived.conf`: the unit's
+  `ProtectSystem=full` left it read-only. `ReadWritePaths` now includes
+  `-/etc/keepalived`.
+
 ## [0.36.0] - 2026-12-10
 
 ### Added

@@ -9,8 +9,14 @@
 //! DISCOVER/OFFER/REQUEST/ACK, and renewal. Packet building and parsing are
 //! pure and tested here; [`exchange`] is the one function that touches the
 //! network.
+//!
+//! The exchange runs on the LAN interface itself, from the door's MAC,
+//! through a raw (AF_PACKET) socket: the door's link has no IPv4 address
+//! until the ACK, and Linux drops IPv4 arriving on an interface without
+//! one while rp_filter is on, so an ordinary UDP socket there never saw
+//! the OFFER. UDP 68 on the NIC stays the box's own DHCP client's.
 
-use std::net::{Ipv4Addr, SocketAddrV4};
+use std::net::Ipv4Addr;
 use std::time::Duration;
 
 use anyhow::{Context, Result, bail};
@@ -223,39 +229,226 @@ pub fn lease_from_ack(r: &Reply, now: u64) -> Result<Lease> {
     })
 }
 
-/// Send `m` on `dev` and wait for the matching reply, [`TRIES`] times.
-/// The socket is bound to the device, so a DHCP client on the LAN NIC
-/// itself is not disturbed.
+/// Send `m` from the door's MAC on the LAN interface `dev` and wait for
+/// the matching reply, [`TRIES`] times (module docs: why raw).
 pub async fn exchange(dev: &str, id: &Identity, m: &Msg) -> Result<Reply> {
-    let sock = client_socket(dev)?;
-    let pkt = build(id, m);
-    let to = SocketAddrV4::new(Ipv4Addr::BROADCAST, SERVER_PORT);
-    let mut buf = vec![0u8; 1500];
+    let (dev, id, m) = (dev.to_string(), id.clone(), m.clone());
+    tokio::task::spawn_blocking(move || exchange_blocking(&dev, &id, &m))
+        .await
+        .context("the DHCP exchange task")?
+}
+
+fn exchange_blocking(dev: &str, id: &Identity, m: &Msg) -> Result<Reply> {
+    let sock = raw::Socket::open(dev)?;
+    let frame = udp_frame(&id.mac, m.ciaddr, &build(id, m));
+    let mut buf = vec![0u8; 2048];
     for _ in 0..TRIES {
-        sock.send_to(&pkt, to).await.context("sending DHCP")?;
-        let deadline = tokio::time::Instant::now() + REPLY_WAIT;
-        while let Ok(r) = tokio::time::timeout_at(deadline, sock.recv(&mut buf)).await {
-            let n = r.context("receiving DHCP")?;
-            if let Some(reply) = parse_reply(&buf[..n], &id.mac).filter(|r| r.xid == m.xid) {
-                return Ok(reply);
+        sock.send(&frame)?;
+        let deadline = std::time::Instant::now() + REPLY_WAIT;
+        while std::time::Instant::now() < deadline {
+            let Some(n) = sock.recv(&mut buf)? else {
+                continue;
+            };
+            let reply = udp_payload(&buf[..n], CLIENT_PORT)
+                .and_then(|p| parse_reply(p, &id.mac))
+                .filter(|r| r.xid == m.xid);
+            if let Some(r) = reply {
+                return Ok(r);
             }
         }
     }
     bail!("no DHCP reply on {dev} after {TRIES} tries")
 }
 
-fn client_socket(dev: &str) -> Result<tokio::net::UdpSocket> {
-    use socket2::{Domain, Protocol, Socket, Type};
-    let s = Socket::new(Domain::IPV4, Type::DGRAM, Some(Protocol::UDP))?;
-    s.set_reuse_address(true)?;
-    s.set_reuse_port(true)?;
-    s.set_broadcast(true)?;
-    s.bind_device(Some(dev.as_bytes()))
-        .with_context(|| format!("binding to {dev}"))?;
-    s.bind(&SocketAddrV4::new(Ipv4Addr::UNSPECIFIED, CLIENT_PORT).into())
-        .context("binding UDP 68")?;
-    s.set_nonblocking(true)?;
-    Ok(tokio::net::UdpSocket::from_std(s.into())?)
+const ETH_HDR: usize = 14;
+const IP_HDR: usize = 20;
+const UDP_HDR: usize = 8;
+
+/// A broadcast Ethernet frame from `src_mac`: IPv4 `src_ip` (unspecified
+/// before a lease) to 255.255.255.255, UDP 68 to 67, carrying `payload`.
+pub fn udp_frame(src_mac: &[u8; 6], src_ip: Ipv4Addr, payload: &[u8]) -> Vec<u8> {
+    let udp_len = (UDP_HDR + payload.len()) as u16;
+    let mut f = Vec::with_capacity(ETH_HDR + IP_HDR + usize::from(udp_len));
+    f.extend_from_slice(&[0xff; 6]);
+    f.extend_from_slice(src_mac);
+    f.extend_from_slice(&[0x08, 0x00]);
+    f.extend_from_slice(&ipv4_header(src_ip, Ipv4Addr::BROADCAST, udp_len));
+    f.extend_from_slice(&CLIENT_PORT.to_be_bytes());
+    f.extend_from_slice(&SERVER_PORT.to_be_bytes());
+    f.extend_from_slice(&udp_len.to_be_bytes());
+    f.extend_from_slice(&[0, 0]); // no UDP checksum: allowed over IPv4
+    f.extend_from_slice(payload);
+    f
+}
+
+fn ipv4_header(src: Ipv4Addr, dst: Ipv4Addr, udp_len: u16) -> [u8; IP_HDR] {
+    let mut h = [0u8; IP_HDR];
+    h[0] = 0x45;
+    h[2..4].copy_from_slice(&(IP_HDR as u16 + udp_len).to_be_bytes());
+    h[8] = 64; // TTL
+    h[9] = 17; // UDP
+    h[12..16].copy_from_slice(&src.octets());
+    h[16..20].copy_from_slice(&dst.octets());
+    let sum = ip_checksum(&h);
+    h[10..12].copy_from_slice(&sum.to_be_bytes());
+    h
+}
+
+fn ip_checksum(h: &[u8]) -> u16 {
+    let mut sum: u32 = h
+        .chunks(2)
+        .map(|c| u32::from(u16::from_be_bytes([c[0], *c.get(1).unwrap_or(&0)])))
+        .sum();
+    while sum > 0xffff {
+        sum = (sum & 0xffff) + (sum >> 16);
+    }
+    !(sum as u16)
+}
+
+/// The UDP payload of an Ethernet frame carrying IPv4 UDP to `dport`.
+pub fn udp_payload(frame: &[u8], dport: u16) -> Option<&[u8]> {
+    if frame.get(12..14)? != [0x08, 0x00] {
+        return None;
+    }
+    let ip = frame.get(ETH_HDR..)?;
+    let ihl = usize::from(ip.first()? & 0x0f) * 4;
+    if ip.first()? >> 4 != 4 || ihl < IP_HDR || *ip.get(9)? != 17 {
+        return None;
+    }
+    let udp = ip.get(ihl..)?;
+    if u16::from_be_bytes([*udp.get(2)?, *udp.get(3)?]) != dport {
+        return None;
+    }
+    let len = usize::from(u16::from_be_bytes([*udp.get(4)?, *udp.get(5)?]));
+    udp.get(UDP_HDR..len.max(UDP_HDR))
+}
+
+/// A raw packet socket on one interface, closed on drop.
+mod raw {
+    use anyhow::{Result, bail};
+
+    pub struct Socket {
+        fd: i32,
+        ifindex: i32,
+    }
+
+    /// How long one `recv` waits before the caller checks its deadline.
+    const RECV_SLICE_MS: libc::suseconds_t = 200_000;
+
+    impl Socket {
+        /// Every frame on `dev` (ETH_P_ALL): unicast replies to the door's
+        /// MAC are handed to its macvlan link before an ETH_P_IP socket
+        /// on the NIC would see them.
+        pub fn open(dev: &str) -> Result<Self> {
+            let name = std::ffi::CString::new(dev)?;
+            // SAFETY: plain libc calls; the socket is closed by Drop.
+            let (ifindex, fd) = unsafe {
+                let idx = libc::if_nametoindex(name.as_ptr());
+                let proto = i32::from((libc::ETH_P_ALL as u16).to_be());
+                (
+                    idx as i32,
+                    libc::socket(libc::AF_PACKET, libc::SOCK_RAW, proto),
+                )
+            };
+            if ifindex == 0 {
+                bail!("no interface {dev}");
+            }
+            if fd < 0 {
+                bail!("raw socket: {}", std::io::Error::last_os_error());
+            }
+            let s = Self { fd, ifindex };
+            s.bind()?;
+            s.set_recv_timeout()?;
+            Ok(s)
+        }
+
+        fn addr(&self) -> libc::sockaddr_ll {
+            // SAFETY: an all-zero sockaddr_ll is valid; fields set below.
+            let mut sll: libc::sockaddr_ll = unsafe { std::mem::zeroed() };
+            sll.sll_family = libc::AF_PACKET as u16;
+            sll.sll_protocol = (libc::ETH_P_ALL as u16).to_be();
+            sll.sll_ifindex = self.ifindex;
+            sll.sll_halen = 6;
+            sll.sll_addr[..6].copy_from_slice(&[0xff; 6]);
+            sll
+        }
+
+        fn bind(&self) -> Result<()> {
+            let sll = self.addr();
+            let len = std::mem::size_of::<libc::sockaddr_ll>() as u32;
+            // SAFETY: sll lives across the call; len is its size.
+            if unsafe { libc::bind(self.fd, (&raw const sll).cast(), len) } < 0 {
+                bail!(
+                    "binding the raw socket: {}",
+                    std::io::Error::last_os_error()
+                );
+            }
+            Ok(())
+        }
+
+        fn set_recv_timeout(&self) -> Result<()> {
+            let tv = libc::timeval {
+                tv_sec: 0,
+                tv_usec: RECV_SLICE_MS,
+            };
+            let len = std::mem::size_of::<libc::timeval>() as u32;
+            // SAFETY: tv lives across the call; len is its size.
+            let r = unsafe {
+                libc::setsockopt(
+                    self.fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_RCVTIMEO,
+                    (&raw const tv).cast(),
+                    len,
+                )
+            };
+            if r < 0 {
+                bail!("SO_RCVTIMEO: {}", std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        pub fn send(&self, frame: &[u8]) -> Result<()> {
+            let sll = self.addr();
+            let len = std::mem::size_of::<libc::sockaddr_ll>() as u32;
+            // SAFETY: frame and sll live across the call.
+            let n = unsafe {
+                libc::sendto(
+                    self.fd,
+                    frame.as_ptr().cast(),
+                    frame.len(),
+                    0,
+                    (&raw const sll).cast(),
+                    len,
+                )
+            };
+            if n < 0 {
+                bail!("sending DHCP: {}", std::io::Error::last_os_error());
+            }
+            Ok(())
+        }
+
+        /// One frame, or `None` when the slice ran out with nothing.
+        pub fn recv(&self, buf: &mut [u8]) -> Result<Option<usize>> {
+            // SAFETY: buf is writable for its whole length.
+            let n = unsafe { libc::recv(self.fd, buf.as_mut_ptr().cast(), buf.len(), 0) };
+            if n >= 0 {
+                return Ok(Some(n as usize));
+            }
+            let e = std::io::Error::last_os_error();
+            match e.kind() {
+                std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted => Ok(None),
+                _ => bail!("receiving DHCP: {e}"),
+            }
+        }
+    }
+
+    impl Drop for Socket {
+        fn drop(&mut self) {
+            // SAFETY: fd is ours and closed once.
+            unsafe { libc::close(self.fd) };
+        }
+    }
 }
 
 /// Get a lease: first ask again for `prev` (INIT-REBOOT), then the full
@@ -412,5 +605,47 @@ mod tests {
         let r = parse_reply(&b, &MAC).unwrap();
         assert_eq!(r.kind, MsgType::Nak);
         assert!(lease_from_ack(&r, 0).is_err());
+    }
+
+    #[test]
+    fn a_frame_is_broadcast_from_the_door_with_a_valid_ip_header() {
+        let f = udp_frame(&MAC, Ipv4Addr::UNSPECIFIED, b"hello");
+        assert_eq!(&f[0..6], &[0xff; 6]);
+        assert_eq!(&f[6..12], &MAC);
+        let ip = &f[ETH_HDR..ETH_HDR + IP_HDR];
+        assert_eq!(ip_checksum(ip), 0, "a valid header sums to zero");
+        assert_eq!(&ip[16..20], &[255; 4]);
+        assert_eq!(u16::from_be_bytes([f[34], f[35]]), CLIENT_PORT);
+        assert_eq!(u16::from_be_bytes([f[36], f[37]]), SERVER_PORT);
+        assert_eq!(&f[ETH_HDR + IP_HDR + UDP_HDR..], b"hello");
+    }
+
+    /// The server's answer as it arrives on the wire: our frame's shape
+    /// with the ports swapped.
+    fn reply_frame(payload: &[u8]) -> Vec<u8> {
+        let mut f = udp_frame(&[0x80, 0x82, 0xfe, 0, 0, 1], [192, 0, 2, 1].into(), payload);
+        f[34..36].copy_from_slice(&SERVER_PORT.to_be_bytes());
+        f[36..38].copy_from_slice(&CLIENT_PORT.to_be_bytes());
+        f
+    }
+
+    #[test]
+    fn a_reply_frame_gives_back_the_ack() {
+        let f = reply_frame(&ack(9));
+        let r = parse_reply(udp_payload(&f, CLIENT_PORT).unwrap(), &MAC).unwrap();
+        assert_eq!((r.kind, r.xid), (MsgType::Ack, 9));
+    }
+
+    #[test]
+    fn other_frames_are_not_dhcp_replies() {
+        let ours = udp_frame(&MAC, Ipv4Addr::UNSPECIFIED, &ack(9));
+        assert!(udp_payload(&ours, CLIENT_PORT).is_none(), "to port 67");
+        let mut arp = reply_frame(&ack(9));
+        arp[12..14].copy_from_slice(&[0x08, 0x06]);
+        assert!(udp_payload(&arp, CLIENT_PORT).is_none());
+        let mut tcp = reply_frame(&ack(9));
+        tcp[ETH_HDR + 9] = 6;
+        assert!(udp_payload(&tcp, CLIENT_PORT).is_none());
+        assert!(udp_payload(&[0u8; 20], CLIENT_PORT).is_none());
     }
 }

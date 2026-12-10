@@ -29,11 +29,12 @@ WorkingDirectory=/var/lib/xdebbie
 #   /var/lib/xdebbie          state, WireGuard key, enrolment records
 #   /var/lib/libvirt /run/libvirt  VM disks, seeds, libvirt's socket
 #   /dev                      device-mapper nodes
+#   /etc/keepalived           the front door's keepalived.conf (if installed)
 NoNewPrivileges=true
 PrivateTmp=true
 ProtectSystem=full
 ProtectHome=true
-ReadWritePaths=/etc/xdebbie /etc/lvm /etc/ufw /etc/default/ufw /var/lib/xdebbie /var/lib/libvirt /run/libvirt /dev
+ReadWritePaths=/etc/xdebbie /etc/lvm /etc/ufw /etc/default/ufw /var/lib/xdebbie /var/lib/libvirt /run/libvirt /dev -/etc/keepalived
 
 LimitNOFILE=65536
 
