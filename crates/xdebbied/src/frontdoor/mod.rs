@@ -356,6 +356,7 @@ impl Manager {
     /// Forever, every [`PASS`].
     pub async fn run(mut self) {
         info!(interface = %self.cfg.interface, vrid = self.cfg.vrid, address = %self.cfg.address, "front door: keepalived elects the holder");
+        self.keep_alive();
         loop {
             if let Err(e) = self.pass(now_unix()).await {
                 warn!(error = %format!("{e:#}"), "front door pass failed");
@@ -363,6 +364,21 @@ impl Manager {
             }
             tokio::time::sleep(PASS).await;
         }
+    }
+
+    /// Touch the alive file every [`PASS`] on its own task, so a pass
+    /// waiting on a slow or silent DHCP server (up to half a minute) does
+    /// not let keepalived think xdebbied is dead and hand the door over.
+    fn keep_alive(&self) {
+        let (ops, file) = (self.ops.clone(), self.cfg.alive_file.clone());
+        tokio::spawn(async move {
+            loop {
+                if let Err(e) = ops.touch(&file) {
+                    warn!(error = %format!("{e:#}"), "front door: touching the alive file");
+                }
+                tokio::time::sleep(PASS).await;
+            }
+        });
     }
 
     /// One pass (module docs).
@@ -418,13 +434,14 @@ impl Manager {
             Action::MakeLink => self.make_link(&link),
             Action::Hold(a, p) => self.hold(&link, a, p),
             Action::Acquire(prefer) => {
-                let l = dhcp_client::acquire(&link, &self.identity(), prefer, now).await?;
+                let nic = &self.cfg.interface;
+                let l = dhcp_client::acquire(nic, &self.identity(), prefer, now).await?;
                 info!(addr = %l.addr, prefix = l.prefix, lease_secs = l.lease_secs, "front door: DHCP lease");
                 self.keep_lease(l)
             }
             Action::Renew => {
                 let cur = self.lease.clone().expect("renew needs a lease");
-                match dhcp_client::renew(&link, &self.identity(), &cur, now).await {
+                match dhcp_client::renew(&self.cfg.interface, &self.identity(), &cur, now).await {
                     Ok(l) => self.keep_lease(l),
                     // keep the address until the lease runs out
                     Err(e) => {

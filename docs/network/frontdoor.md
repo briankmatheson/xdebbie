@@ -81,7 +81,8 @@ backup.
 | election | keepalived, `vrrp_instance xdebbie_frontdoor`, `advert_int 1`; the notify script writes the state to `/run/xdebbie/frontdoor.state` |
 | liveness | xdebbied touches `/run/xdebbie/frontdoor.alive` every 2 s; keepalived's check fails when it is more than 10 s old |
 | the link | `ip link add xdfdVRID link INTERFACE address 00:00:5e:00:01:VRID type macvlan mode private`; `arp_ignore=1` and `arp_announce=2` on both, so only the door's link answers for its address |
-| DHCP | INIT-REBOOT for the last address (or the one the last holder advertised), else DISCOVER, OFFER, REQUEST, ACK; client id `01` + the door MAC; renews at T1 (half the lease by default); keeps the address until the lease runs out if renewal fails |
+| DHCP | on the LAN interface from the door's MAC, through a raw socket (the door's link has no address before the ACK, and Linux drops IPv4 there while rp_filter is on); INIT-REBOOT for the last address (or the one the last holder advertised), else DISCOVER, OFFER, REQUEST, ACK; client id `01` + the door MAC; renews at T1 (half the lease by default); keeps the address until the lease runs out if renewal fails |
+| liveness while waiting | the alive file is touched on its own timer, so a slow DHCP server does not hand the door over |
 | the lease | kept in `frontdoor-lease.json` beside the state file |
 
 ## If it goes wrong
