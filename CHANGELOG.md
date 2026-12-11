@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.0] - 2026-12-11
+
 ### Added
 - `[[frontdoor.forward]]`: port forwards that follow the front door. The
   holder DNATs the door's address (and `public_ip`, for hairpin) to each
