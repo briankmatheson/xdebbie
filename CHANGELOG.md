@@ -7,6 +7,12 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [0.37.1] - 2026-12-11
+
+### Fixed
+- Front door: the holder no longer fails every pass on
+  `ip route flush table 2323` when that table was never filled.
+
 ## [0.37.0] - 2026-12-11
 
 ### Added
