@@ -61,6 +61,19 @@ fn run(bin: &str, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).into_owned())
 }
 
+/// Empty a routing table. A table that was never filled does not exist,
+/// and `ip` says so: that is already empty, not a failure.
+fn flush_table(table: &str) -> Result<String> {
+    match run("ip", &["route", "flush", "table", table]) {
+        Err(e) if missing_table(&e.to_string()) => Ok(String::new()),
+        r => r,
+    }
+}
+
+fn missing_table(err: &str) -> bool {
+    err.contains("FIB table does not exist")
+}
+
 /// [`run`] with `input` on stdin (`nft -f -`).
 fn run_stdin(bin: &str, args: &[&str], input: &str) -> Result<String> {
     use std::io::Write;
@@ -224,7 +237,7 @@ impl DoorOps for RealOps {
                     &table,
                 ],
             ),
-            None => run("ip", &["route", "flush", "table", &table]),
+            None => flush_table(&table),
         }
         .map(|_| ())
     }
@@ -433,6 +446,15 @@ impl DoorOps for FakeOps {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_table_never_filled_is_already_empty() {
+        let e = "ip route flush table 2323: Error: ipv4: FIB table does not exist.";
+        assert!(super::missing_table(e));
+        assert!(!super::missing_table(
+            "ip route flush table 2323: Operation not permitted"
+        ));
+    }
+
     use super::*;
 
     #[test]
